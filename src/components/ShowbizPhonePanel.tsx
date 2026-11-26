@@ -1,0 +1,6919 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowUpRight,
+  AtSign,
+  BadgeCheck,
+  BarChart3,
+  Bell,
+  Brain,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Clock,
+  Eye,
+  EyeOff,
+  Filter,
+  Flame,
+  Globe,
+  Heart,
+  Home,
+  Image,
+  ImagePlus,
+  Inbox,
+  Landmark,
+  Loader2,
+  Lock,
+  MessageCircle,
+  MessageSquare,
+  Newspaper,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Settings2,
+  Share2,
+  Sparkles,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  Unlock,
+  Upload,
+  UserCheck,
+  UserPlus,
+  Users,
+  Wifi,
+  X,
+  Zap,
+  ZoomIn,
+} from 'lucide-react';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
+import { useViewportLazyLoad } from '../hooks/useViewportLazyLoad';
+import { ShowbizBankBusinessApp } from './ShowbizBankBusinessApp';
+import { ShowbizChartsMarketApp } from './ShowbizChartsMarketApp';
+import { ShowbizNewsApp } from './ShowbizNewsApp';
+import { ShowbizVideoMusicApp } from './ShowbizVideoMusicApp';
+import { VirtualList } from './VirtualList';
+import type {
+  ApiProtocol,
+  ArkState,
+  MemoryManagerConfig,
+  ShowbizAccountType,
+  ShowbizCommentGroup,
+  ShowbizEconomyState,
+  ShowbizPhoneApiConfig,
+  ShowbizPhoneContact,
+  ShowbizPhoneGroup,
+  ShowbizPhoneMessage,
+  ShowbizPhonePost,
+  ShowbizPhoneState,
+  ShowbizWallpaperThemeId,
+} from '../types/ark';
+import {
+  normalizeCharacterKey,
+  resolvePortraitRoleTier,
+} from '../utils/characterUtils';
+import { prepareChatImageFile } from '../utils/chatImageUpload';
+import { mergeMemoryEntries } from '../utils/longTermMemory';
+import { storeDataUrlInMediaVault } from '../utils/mediaMemoryManager';
+import { matchesQuery } from '../utils/search';
+import {
+  SHOWBIZ_WALLPAPER_THEMES,
+  computeShowbizNetWorthSummary,
+  ensureShowbizEconomyState,
+  formatSignedPct,
+  formatUsd,
+  resolveShowbizWallpaper,
+  syncCharacterAssetsIntoEconomy,
+} from '../utils/showbizEconomy';
+import {
+  formatCompactMediaCount,
+  syncYoutubeSubLeaderboard,
+} from '../utils/showbizMediaEngine';
+import {
+  SHOWBIZ_MC_IDENTITY_PRESETS,
+  applyShowbizIncomingBatchToPhone,
+  buildShowbizProtectedMainKeys,
+  buildShowbizWorkTitleKeys,
+  cleanJunkShowbizContacts,
+  cleanJunkShowbizPosts,
+  formatShowbizPostForStoryBridge,
+  generateShowbizIncomingMessagesWithAi,
+  generateShowbizNpcPostsWithAi,
+  getShowbizAccountTypeLabel,
+  getShowbizCommentGroupLabel,
+  getShowbizContactChannelLabel,
+  getShowbizIncomingSourceLabel,
+  getShowbizMcProfile,
+  isJunkShowbizContactName,
+  isShowbizDramaPost,
+  lookupRealWorldCelebrityFollowers,
+  makeShowbizHandle,
+  reconcileShowbizPhoneReputation,
+  remapShowbizPhoneContactIds,
+  requestShowbizPostReactionsWithAi,
+  resolveBaselineFollowersForContact,
+  resolveShowbizBluecheck,
+  resolveShowbizContactOnlineStatus,
+  resolveShowbizPhoneRuntimeSummary,
+  sanitizeShowbizCustomHandle,
+  sanitizeShowbizDisplayName,
+  sendShowbizDmWithAi,
+  sendShowbizGroupMessageWithAi,
+  shouldAutoSaveShowbizMemory,
+  summarizeShowbizConversationForMemoryWithAi,
+  syncShowbizContactsFromCurrentSave,
+  testShowbizPhoneAiConnection,
+  type ShowbizIncomingFocus,
+  type ShowbizMemoryExtractionResult,
+} from '../utils/showbizPhone';
+import {
+  createDefaultShowbizPhoneState,
+  getStoryBoundCompanionFromState,
+} from '../utils/storage';
+
+type PhoneTab =
+  | 'home'
+  | 'dm'
+  | 'groups'
+  | 'social'
+  | 'video_music'
+  | 'news'
+  | 'charts_market'
+  | 'bank_biz';
+type DmFilterTab = 'all' | 'known' | 'stranger';
+type DmTimeFilter = 'all' | 'today' | 'week' | 'older';
+
+interface ShowbizPhonePanelProps {
+  state: ArkState;
+  onUpdatePhone: (
+    updater: (prev: ShowbizPhoneState) => ShowbizPhoneState,
+  ) => void;
+  onUpdatePhoneAiConfig: (nextConfig: ShowbizPhoneApiConfig) => void;
+  onUpdateMemory?: (
+    updater: (prev: MemoryManagerConfig) => MemoryManagerConfig,
+  ) => void;
+  onBridgeToStory: (
+    storyPrompt: string,
+    options?: { autoSend?: boolean },
+  ) => void;
+  onReturnToStory?: () => void;
+  onShowBanner?: (text: string, type?: 'info' | 'err') => void;
+}
+
+const GROUP_TEMPLATES = [
+  { name: 'Nhóm Đoàn phim', topic: 'Lịch quay, kịch bản & chuyện trường quay' },
+  { name: 'Hậu trường & Ê-kíp', topic: 'Trang phục, lịch chạy show & lịch trình' },
+  { name: 'Hội đồng nghiệp thân', topic: 'Tám chuyện showbiz, ăn khuya & drama nội bộ' },
+];
+
+function formatRelativeTime(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Vừa xong';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} giờ trước`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay} ngày trước`;
+}
+
+function formatCompactCount(num: number): string {
+  const n = Math.max(0, Math.round(num || 0));
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return n.toLocaleString('vi-VN');
+}
+
+function formatFollowerCount(num: number): string {
+  const n = Math.max(0, Math.round(num || 0));
+  if (n >= 1_000_000_000) {
+    return `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
+  }
+  if (n >= 100_000_000) {
+    return `${Math.round(n / 1_000_000)}M`;
+  }
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (n >= 1_000) {
+    return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, '')}K`;
+  }
+  return n.toLocaleString('vi-VN');
+}
+
+function formatFollowerDelta(delta: number): string {
+  const abs = Math.abs(Math.round(delta || 0));
+  if (!abs) return '';
+  const sign = delta > 0 ? '+' : '-';
+  return `${sign}${formatFollowerCount(abs)}`;
+}
+
+function getInitials(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!parts.length) return 'NV';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function getAccountBadgeClasses(type?: ShowbizAccountType): string {
+  switch (type) {
+    case 'media':
+      return 'bg-sky-500/16 text-sky-200 ring-sky-400/30';
+    case 'gossip':
+      return 'bg-amber-500/16 text-amber-200 ring-amber-400/30';
+    case 'paparazzi':
+      return 'bg-rose-500/16 text-rose-200 ring-rose-400/30';
+    case 'brand':
+      return 'bg-emerald-500/16 text-emerald-200 ring-emerald-400/30';
+    case 'fanpage':
+      return 'bg-violet-500/16 text-violet-200 ring-violet-400/30';
+    case 'celebrity':
+    case 'artist':
+      return 'bg-fuchsia-500/16 text-fuchsia-200 ring-fuchsia-400/30';
+    default:
+      return 'bg-white/[0.06] text-slate-300 ring-white/[0.1]';
+  }
+}
+
+function getCommentBadgeClasses(group?: ShowbizCommentGroup): string {
+  switch (group) {
+    case 'mc':
+      return 'bg-sky-500/20 text-sky-200 ring-sky-400/35';
+    case 'npc':
+      return 'bg-indigo-500/18 text-indigo-200 ring-indigo-400/30';
+    case 'media':
+      return 'bg-cyan-500/15 text-cyan-200 ring-cyan-400/25';
+    case 'paparazzi':
+      return 'bg-rose-500/15 text-rose-200 ring-rose-400/25';
+    case 'brand':
+      return 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/25';
+    case 'fan':
+      return 'bg-amber-500/15 text-amber-200 ring-amber-400/25';
+    default:
+      return 'bg-white/[0.06] text-slate-400 ring-white/[0.08]';
+  }
+}
+
+const ContactAvatar = React.memo(function ContactAvatar({
+  name,
+  avatarData,
+  size = 'md',
+  lazy = true,
+  scrollRootRef,
+  online = false,
+  onlineTitle,
+}: {
+  name: string;
+  avatarData?: string;
+  size?: 'sm' | 'md';
+  lazy?: boolean;
+  scrollRootRef?: React.RefObject<Element | null>;
+  online?: boolean;
+  onlineTitle?: string;
+}) {
+  const cls = size === 'sm' ? 'h-8 w-8 text-[11px]' : 'h-10 w-10 text-xs';
+  const dotCls = size === 'sm' ? 'h-2.5 w-2.5' : 'h-2.5 w-2.5';
+  const hasAvatarSource = Boolean(avatarData && avatarData.trim());
+  const { targetRef, isVisible } = useViewportLazyLoad<HTMLDivElement>({
+    enabled: lazy && hasAvatarSource,
+    rootRef: scrollRootRef,
+    rootMargin: '140px 0px',
+    unloadWhenOffscreen: true,
+  });
+
+  const shouldResolve = hasAvatarSource && (!lazy || isVisible);
+  const { resolvedUrl } = useResolvedMediaUrl(avatarData, {
+    keyHint: `sb_avatar_${name}`,
+    pageIndex: null,
+    kind: 'misc',
+    enabled: shouldResolve,
+  });
+
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgLoaded(false);
+    setImgError(false);
+  }, [resolvedUrl]);
+
+  const showImage = Boolean(resolvedUrl && shouldResolve && !imgError);
+
+  return (
+    <div ref={targetRef} className={`${cls} relative shrink-0`}>
+      <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-slate-800 font-semibold text-sky-200 ring-1 ring-white/[0.12]">
+        <span aria-hidden={showImage && imgLoaded}>{getInitials(name)}</span>
+        {showImage && (
+          <img
+            src={resolvedUrl}
+            alt={name}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => setImgLoaded(true)}
+            onError={() => setImgError(true)}
+            className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
+              imgLoaded ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
+      </div>
+      {online && (
+        <span
+          role="status"
+          aria-label="Đang online"
+          title={onlineTitle || 'Đang online'}
+          className={`${dotCls} pointer-events-none absolute right-0 bottom-0 block rounded-full bg-emerald-400 ring-2 ring-[#0e1625]`}
+        />
+      )}
+    </div>
+  );
+});
+
+const ResolvedPostImage = React.memo(function ResolvedPostImage({
+  src,
+  keyHint,
+  alt,
+  className,
+  lazy = true,
+  onClick,
+}: {
+  src: string;
+  keyHint: string;
+  alt: string;
+  className?: string;
+  lazy?: boolean;
+  onClick?: (resolvedUrl: string) => void;
+}) {
+  const hasSource = Boolean(src && src.trim());
+  const { targetRef, isVisible } = useViewportLazyLoad<HTMLDivElement>({
+    enabled: lazy && hasSource,
+    rootMargin: '220px 0px',
+    unloadWhenOffscreen: true,
+  });
+
+  const shouldResolve = hasSource && (!lazy || isVisible);
+  const { resolvedUrl, isLoading } = useResolvedMediaUrl(src, {
+    keyHint,
+    pageIndex: null,
+    kind: 'misc',
+    enabled: shouldResolve,
+  });
+
+  const [reservedHeight, setReservedHeight] = useState<number>(176);
+
+  if (!hasSource) return null;
+
+  return (
+    <div
+      ref={targetRef}
+      style={!resolvedUrl ? { minHeight: `${reservedHeight}px` } : undefined}
+      className="w-full"
+    >
+      {!shouldResolve ? (
+        <div
+          style={{ height: `${reservedHeight}px` }}
+          className="flex w-full items-center justify-center rounded-xl bg-[#0b1220] text-[11px] text-slate-500 ring-1 ring-white/[0.06]"
+        >
+          <span>Cuộn tới để tải ảnh...</span>
+        </div>
+      ) : isLoading && !resolvedUrl ? (
+        <div
+          style={{ height: `${reservedHeight}px` }}
+          className="flex w-full items-center justify-center rounded-xl bg-[#0b1220] text-xs text-slate-400 ring-1 ring-white/[0.07]"
+        >
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-300" />
+          <span>Đang tải ảnh...</span>
+        </div>
+      ) : resolvedUrl ? (
+        <button
+          type="button"
+          onClick={() => onClick?.(resolvedUrl)}
+          className="group relative block w-full overflow-hidden rounded-xl bg-[#0a101d] text-left ring-1 ring-white/[0.08]"
+        >
+          <img
+            src={resolvedUrl}
+            alt={alt}
+            loading="lazy"
+            decoding="async"
+            onLoad={(e) => {
+              const h = e.currentTarget.getBoundingClientRect().height;
+              if (h >= 80 && Math.abs(h - reservedHeight) > 8) {
+                setReservedHeight(Math.round(h));
+              }
+            }}
+            className={
+              className ||
+              'max-h-[340px] w-full object-cover transition-transform duration-300 group-hover:scale-[1.01]'
+            }
+          />
+          <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-slate-950/75 px-2 py-1 text-[10px] font-medium text-slate-200 opacity-85 backdrop-blur-sm group-hover:opacity-100">
+            <ZoomIn className="h-3 w-3" />
+            <span>Phóng to</span>
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
+});
+
+function extractImageFileFromDataTransfer(
+  dataTransfer: DataTransfer | null,
+): File | null {
+  if (!dataTransfer) return null;
+  if (dataTransfer.items) {
+    for (let i = 0; i < dataTransfer.items.length; i++) {
+      const item = dataTransfer.items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) return file;
+      }
+    }
+  }
+  if (dataTransfer.files && dataTransfer.files.length > 0) {
+    for (let i = 0; i < dataTransfer.files.length; i++) {
+      const file = dataTransfer.files[i];
+      if (file.type.startsWith('image/')) return file;
+    }
+  }
+  return null;
+}
+
+type ContactOnlineStatus = ReturnType<typeof resolveShowbizContactOnlineStatus>;
+type ShareContactSocialMode = 'music_pr' | 'profile_pr' | 'engage_boost';
+
+type DmVirtualRow =
+  | {
+      kind: 'header';
+      id: string;
+      group: 'known' | 'stranger';
+      count: number;
+      open: boolean;
+    }
+  | {
+      kind: 'contact';
+      id: string;
+      contact: ShowbizPhoneContact;
+    };
+
+const ShowbizDmSectionHeaderRow = React.memo(function ShowbizDmSectionHeaderRow({
+  group,
+  count,
+  open,
+  onToggle,
+}: {
+  group: 'known' | 'stranger';
+  count: number;
+  open: boolean;
+  onToggle: (group: 'known' | 'stranger') => void;
+}) {
+  const isKnownGroup = group === 'known';
+  return (
+    <button
+      type="button"
+      onClick={() => onToggle(group)}
+      className={`flex min-h-[32px] w-full items-center justify-between gap-2 rounded-lg px-1.5 text-left text-[11px] font-bold tracking-wide hover:bg-white/[0.04] ${
+        isKnownGroup ? 'text-sky-200/95' : 'mt-1 text-slate-300'
+      }`}
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        {open ? (
+          <ChevronDown
+            className={`h-3.5 w-3.5 shrink-0 ${
+              isKnownGroup ? 'text-sky-300' : 'text-slate-400'
+            }`}
+          />
+        ) : (
+          <ChevronRight
+            className={`h-3.5 w-3.5 shrink-0 ${
+              isKnownGroup ? 'text-sky-300' : 'text-slate-400'
+            }`}
+          />
+        )}
+        {isKnownGroup ? (
+          <UserCheck className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+        ) : (
+          <Globe className="h-3.5 w-3.5 shrink-0 text-amber-300/85" />
+        )}
+        <span className="truncate">
+          {isKnownGroup ? 'Người quen' : 'Người lạ/Page'}
+        </span>
+      </span>
+      <span
+        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+          isKnownGroup
+            ? 'bg-sky-500/15 text-sky-200'
+            : 'bg-white/[0.06] text-slate-300'
+        }`}
+      >
+        {count}
+      </span>
+    </button>
+  );
+});
+
+const ShowbizDmContactRow = React.memo(function ShowbizDmContactRow({
+  contact: c,
+  lastMsg,
+  active,
+  onlineStatus,
+  isShareMenuOpen,
+  mcName,
+  scrollRootRef,
+  onOpenContact,
+  onToggleShare,
+  onCloseShare,
+  onShareSocial,
+  onDeleteContact,
+}: {
+  contact: ShowbizPhoneContact;
+  lastMsg?: ShowbizPhoneMessage;
+  active: boolean;
+  onlineStatus: ContactOnlineStatus;
+  isShareMenuOpen: boolean;
+  mcName: string;
+  scrollRootRef: React.RefObject<Element | null>;
+  onOpenContact: (contactId: string) => void;
+  onToggleShare: (contactId: string) => void;
+  onCloseShare: () => void;
+  onShareSocial: (
+    contact: ShowbizPhoneContact,
+    displayHandle: string,
+    mode: ShareContactSocialMode,
+  ) => void;
+  onDeleteContact: (contact: ShowbizPhoneContact) => void;
+}) {
+  const memCount = c.memoryNotes?.length || 0;
+  const unreadCount = c.unreadCount || 0;
+  const channelLabel = getShowbizContactChannelLabel(c.contactChannel);
+  const displayHandle = c.handle?.trim()
+    ? c.handle.trim().startsWith('@')
+      ? c.handle.trim()
+      : `@${c.handle.trim()}`
+    : makeShowbizHandle(c.name, 1);
+
+  return (
+    <div
+      data-online={onlineStatus.isOnline ? 'true' : 'false'}
+      data-active={active ? 'true' : 'false'}
+      data-selected={active ? 'true' : 'false'}
+      data-unread={unreadCount > 0 ? 'true' : 'false'}
+      aria-selected={active}
+      className="showbiz-phone-contact-item group flex flex-col gap-1.5 rounded-xl px-2.5 py-2"
+    >
+      <div className="flex items-center gap-2">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => onOpenContact(c.id)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onOpenContact(c.id);
+            }
+          }}
+          className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus:outline-none"
+        >
+          <ContactAvatar
+            name={c.name}
+            avatarData={c.avatarData}
+            lazy
+            scrollRootRef={scrollRootRef}
+            online={onlineStatus.isOnline}
+            onlineTitle={onlineStatus.detail}
+          />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {/* Row 1: Name + Bluecheck + Memory count | Unread + Time/Online */}
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex min-w-0 items-center gap-1">
+                <span
+                  className={`truncate text-[12.5px] leading-tight transition-colors ${
+                    active
+                      ? 'font-bold text-white'
+                      : unreadCount > 0
+                        ? 'font-bold text-slate-50'
+                        : 'font-semibold text-slate-100 group-hover:text-white'
+                  }`}
+                >
+                  {c.name}
+                </span>
+                {c.verified && (
+                  <BadgeCheck
+                    aria-label="Nghệ sĩ / Tài khoản đã xác minh"
+                    className="h-3.5 w-3.5 shrink-0 fill-sky-400/18 text-sky-400"
+                  />
+                )}
+                {memCount > 0 && (
+                  <span
+                    title={`NPC này có ${memCount} ghi chú trí nhớ từ DM/nhóm`}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-500/15 px-1 py-0.5 text-[9.5px] font-medium text-emerald-300 tabular-nums"
+                  >
+                    <Brain className="h-2.5 w-2.5 shrink-0" />
+                    {memCount}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {unreadCount > 0 && (
+                  <span
+                    title={`${unreadCount} tin nhắn mới chưa đọc`}
+                    className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white tabular-nums"
+                  >
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+                {lastMsg ? (
+                  <span className="shrink-0 text-[10px] text-slate-400 whitespace-nowrap">
+                    {formatRelativeTime(lastMsg.createdAt)}
+                  </span>
+                ) : onlineStatus.isOnline ? (
+                  <span
+                    title={onlineStatus.detail}
+                    className="shrink-0 text-[10px] font-medium text-emerald-300/95 whitespace-nowrap"
+                  >
+                    Đang online
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Row 2: @handle below Name + compact Share/PR button + optional channel & story condition badges */}
+            <div className="flex min-w-0 items-center justify-between gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={`truncate text-[11px] font-medium leading-tight ${
+                    active
+                      ? 'text-sky-200/90'
+                      : 'text-sky-300/75 group-hover:text-sky-200/85'
+                  }`}
+                >
+                  {displayHandle}
+                </span>
+                {channelLabel && (
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.2 text-[9.5px] font-semibold ring-1 ring-inset whitespace-nowrap ${
+                      c.contactChannel === 'fan'
+                        ? 'bg-pink-500/15 text-pink-200 ring-pink-400/30'
+                        : c.contactChannel === 'page'
+                          ? 'bg-amber-500/15 text-amber-200 ring-amber-400/30'
+                          : 'bg-slate-500/20 text-slate-300 ring-slate-400/30'
+                    }`}
+                  >
+                    {channelLabel}
+                  </span>
+                )}
+                {onlineStatus.storyCondition.kind !== 'normal' &&
+                  onlineStatus.storyCondition.badgeLabel && (
+                    <span
+                      title={onlineStatus.storyCondition.detail}
+                      className={`shrink-0 rounded px-1.5 py-0.2 text-[9.5px] font-semibold ring-1 ring-inset whitespace-nowrap ${
+                        onlineStatus.storyCondition.kind ===
+                        'hospitalized_or_injured'
+                          ? 'bg-rose-500/18 text-rose-200 ring-rose-400/35'
+                          : onlineStatus.storyCondition.kind === 'unreachable'
+                            ? 'bg-slate-500/25 text-slate-200 ring-slate-400/35'
+                            : onlineStatus.storyCondition.kind ===
+                                'busy_schedule'
+                              ? 'bg-amber-500/16 text-amber-200 ring-amber-400/30'
+                              : 'bg-violet-500/18 text-violet-200 ring-violet-400/35'
+                      }`}
+                    >
+                      {onlineStatus.storyCondition.badgeLabel}
+                    </span>
+                  )}
+              </div>
+              <button
+                type="button"
+                aria-label={`Chia sẻ ${c.name} lên mạng xã hội`}
+                aria-expanded={isShareMenuOpen}
+                title={`Chia sẻ / PR ${c.name} (${displayHandle}) lên Bảng tin MXH`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleShare(c.id);
+                }}
+                className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium ring-1 ring-inset transition-all ${
+                  isShareMenuOpen
+                    ? 'bg-sky-500/25 text-sky-100 ring-sky-400/45'
+                    : 'bg-white/[0.04] text-slate-400 ring-white/[0.08] hover:bg-sky-500/18 hover:text-sky-200 hover:ring-sky-400/35'
+                }`}
+              >
+                <Share2 className="h-2.5 w-2.5 shrink-0" />
+                <span className="hidden sm:inline">Chia sẻ</span>
+              </button>
+            </div>
+
+            {/* Row 3: Last DM preview or role/relation */}
+            {(lastMsg || c.role || c.relation) && (
+              <p
+                className={`truncate text-[11px] leading-snug ${
+                  unreadCount > 0
+                    ? 'font-medium text-slate-200'
+                    : 'text-slate-400'
+                }`}
+              >
+                {lastMsg
+                  ? `${lastMsg.isMc ? `${mcName}: ` : ''}${lastMsg.text}`
+                  : c.role || c.relation}
+              </p>
+            )}
+
+            {/* Row 4: Followers + event delta (preserved) */}
+            {typeof c.followers === 'number' && c.followers > 0 && (
+              <div className="flex items-center gap-1.5 text-[10px] text-slate-400 tabular-nums">
+                <span className="truncate">
+                  {formatFollowerCount(c.followers)} follower
+                </span>
+                {typeof c.followerDelta === 'number' &&
+                  c.followerDelta !== 0 && (
+                    <span
+                      title={
+                        c.followerEventReason ||
+                        'Biến động follower do sự kiện gần đây'
+                      }
+                      className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] font-semibold whitespace-nowrap ${
+                        c.followerDelta > 0
+                          ? 'bg-emerald-500/14 text-emerald-300'
+                          : 'bg-rose-500/14 text-rose-300'
+                      }`}
+                    >
+                      {c.followerDelta > 0 ? (
+                        <TrendingUp className="h-2.5 w-2.5 shrink-0" />
+                      ) : (
+                        <TrendingDown className="h-2.5 w-2.5 shrink-0" />
+                      )}
+                      <span>{formatFollowerDelta(c.followerDelta)}</span>
+                    </span>
+                  )}
+              </div>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onDeleteContact(c)}
+          title="Xóa liên hệ này"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 opacity-75 transition-colors hover:bg-rose-500/15 hover:text-rose-300 hover:opacity-100"
+        >
+          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+        </button>
+      </div>
+
+      {isShareMenuOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.07] pt-1.5"
+        >
+          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-sky-300/90">
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span>Chia sẻ lên MXH:</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onShareSocial(c, displayHandle, 'music_pr')}
+            className="inline-flex items-center rounded-md bg-sky-500/16 px-2 py-0.5 text-[10px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/30 transition-colors hover:bg-sky-500/26 hover:text-white"
+          >
+            Nhạc / Dự án mới
+          </button>
+          <button
+            type="button"
+            onClick={() => onShareSocial(c, displayHandle, 'profile_pr')}
+            className="inline-flex items-center rounded-md bg-indigo-500/16 px-2 py-0.5 text-[10px] font-semibold text-indigo-200 ring-1 ring-inset ring-indigo-400/30 transition-colors hover:bg-indigo-500/26 hover:text-white"
+          >
+            PR liên hệ
+          </button>
+          <button
+            type="button"
+            onClick={() => onShareSocial(c, displayHandle, 'engage_boost')}
+            className="inline-flex items-center rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/30 transition-colors hover:bg-emerald-500/25 hover:text-white"
+          >
+            Tăng tương tác
+          </button>
+          <button
+            type="button"
+            aria-label="Đóng bảng chia sẻ"
+            onClick={onCloseShare}
+            className="ml-auto inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.08] hover:text-slate-200"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const ShowbizDmMessageRow = React.memo(function ShowbizDmMessageRow({
+  msg,
+  contactId,
+  contactName,
+  onToggleLike,
+}: {
+  msg: ShowbizPhoneMessage;
+  contactId: string;
+  contactName: string;
+  onToggleLike: (contactId: string, msgId: string) => void;
+}) {
+  if (msg.isSystemNotice) {
+    return (
+      <div className="flex flex-col items-center px-2 py-0.5">
+        <div className="max-w-[92%] rounded-xl bg-white/[0.045] px-3 py-2 text-center text-[11px] leading-relaxed text-slate-300 ring-1 ring-inset ring-white/[0.09]">
+          <div className="mb-0.5 inline-flex items-center gap-1 font-semibold text-amber-200/95">
+            <Clock className="h-3 w-3 shrink-0" />
+            <span>{msg.deliveryNote || 'Đã gửi · Chưa có phản hồi'}</span>
+          </div>
+          <div className="text-slate-300/90 whitespace-pre-wrap break-words">
+            {msg.text}
+          </div>
+        </div>
+        <span className="mt-1 text-[9.5px] text-slate-500">
+          {formatRelativeTime(msg.createdAt)}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`flex flex-col ${msg.isMc ? 'items-end' : 'items-start'}`}>
+      {!msg.isMc && msg.deliveryMode === 'proxy_reply' && (
+        <div className="mb-1 inline-flex max-w-[84%] items-center gap-1 rounded-md bg-amber-500/14 px-2 py-0.5 text-[10px] font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/30">
+          <AlertCircle className="h-2.5 w-2.5 shrink-0" />
+          <span className="truncate">
+            {msg.proxySenderName || msg.senderName} · Trả lời thay qua máy{' '}
+            {contactName}
+          </span>
+        </div>
+      )}
+      <div
+        className={`max-w-[84%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words transition-colors ${
+          msg.isMc
+            ? msg.liked
+              ? 'bg-sky-500/24 text-sky-50 ring-1 ring-inset ring-rose-400/45'
+              : 'bg-sky-500/24 text-sky-50 ring-1 ring-inset ring-sky-400/30'
+            : msg.deliveryMode === 'proxy_reply'
+              ? 'bg-[#171825] text-amber-50 ring-1 ring-inset ring-amber-400/30'
+              : msg.liked
+                ? 'bg-[#0d1524] text-slate-100 ring-1 ring-inset ring-rose-400/40'
+                : 'bg-[#0d1524] text-slate-100 ring-1 ring-inset ring-white/[0.08]'
+        }`}
+      >
+        {msg.text}
+      </div>
+      <div
+        className={`mt-1 flex flex-wrap items-center gap-1.5 px-1 ${
+          msg.isMc ? 'flex-row-reverse' : 'flex-row'
+        }`}
+      >
+        <span className="shrink-0 text-[10px] text-slate-500 whitespace-nowrap">
+          {formatRelativeTime(msg.createdAt)}
+        </span>
+        {!msg.isMc &&
+          (msg.deliveryMode === 'delayed' ||
+            msg.deliveryMode === 'proxy_reply') &&
+          msg.deliveryNote && (
+            <span className="max-w-[230px] truncate rounded bg-amber-500/14 px-1.5 py-0.2 text-[9.5px] font-medium text-amber-200/95 ring-1 ring-inset ring-amber-400/25">
+              {msg.deliveryNote}
+            </span>
+          )}
+        {!msg.isMc && msg.incomingSource && (
+          <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.2 text-[9.5px] font-medium text-indigo-200/90 ring-1 ring-inset ring-indigo-400/25 whitespace-nowrap">
+            {getShowbizIncomingSourceLabel(msg.incomingSource)}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => onToggleLike(contactId, msg.id)}
+          aria-label={msg.liked ? 'Bỏ thả tim tin nhắn' : 'Thả tim tin nhắn'}
+          aria-pressed={Boolean(msg.liked)}
+          title={msg.liked ? 'Bỏ thả tim tin nhắn' : 'Thả tim tin nhắn'}
+          className={`inline-flex min-h-[26px] min-w-[26px] shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-[10px] font-semibold transition-all active:scale-95 ${
+            msg.liked
+              ? 'bg-rose-500/18 text-rose-200 ring-1 ring-inset ring-rose-400/40 hover:bg-rose-500/28'
+              : 'text-slate-500 hover:bg-rose-500/12 hover:text-rose-300'
+          }`}
+        >
+          <Heart
+            className={`h-3 w-3 shrink-0 ${
+              msg.liked ? 'fill-rose-400 text-rose-400' : ''
+            }`}
+          />
+          {msg.liked && <span className="tabular-nums">1</span>}
+        </button>
+      </div>
+    </div>
+  );
+});
+
+const ShowbizGroupMemberPickerRow = React.memo(
+  function ShowbizGroupMemberPickerRow({
+    contact,
+    checked,
+    onToggle,
+  }: {
+    contact: ShowbizPhoneContact;
+    checked: boolean;
+    onToggle: (contactId: string) => void;
+  }) {
+    return (
+      <label
+        className={`flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs ${
+          checked
+            ? 'bg-sky-500/16 text-sky-100'
+            : 'text-slate-300 hover:bg-white/[0.04]'
+        }`}
+      >
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={() => onToggle(contact.id)}
+          className="h-3.5 w-3.5 rounded"
+        />
+        <span className="truncate font-medium">{contact.name}</span>
+        {contact.role && (
+          <span className="truncate text-[10px] text-slate-400">
+            · {contact.role}
+          </span>
+        )}
+      </label>
+    );
+  },
+);
+
+const ShowbizGroupListRow = React.memo(function ShowbizGroupListRow({
+  group: grp,
+  active,
+  mcName,
+  onOpenGroup,
+  onDeleteGroup,
+}: {
+  group: ShowbizPhoneGroup;
+  active: boolean;
+  mcName: string;
+  onOpenGroup: (groupId: string) => void;
+  onDeleteGroup: (group: ShowbizPhoneGroup) => void;
+}) {
+  const lastMsg = grp.messages[grp.messages.length - 1];
+  const grpUnread = grp.unreadCount || 0;
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-xl p-2.5 transition-all duration-200 ${
+        active
+          ? 'bg-gradient-to-r from-sky-500/[0.16] to-indigo-500/[0.08] ring-1 ring-inset ring-sky-400/40'
+          : grpUnread > 0
+            ? 'bg-[#121e35]/90 ring-1 ring-inset ring-sky-400/22 hover:bg-[#172642]'
+            : 'bg-[#0e1625]/75 ring-1 ring-inset ring-white/[0.045] hover:bg-[#162238]/90 hover:ring-white/[0.1]'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onOpenGroup(grp.id)}
+        className="min-w-0 flex-1 text-left"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-xs font-semibold text-slate-100">
+              {grp.name}
+            </span>
+            {grp.groupCategory === 'family' && (
+              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/30 whitespace-nowrap">
+                Gia đình
+              </span>
+            )}
+            {grp.groupCategory === 'friends' && (
+              <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/30 whitespace-nowrap">
+                Bạn bè
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {grpUnread > 0 && (
+              <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white tabular-nums">
+                {grpUnread > 99 ? '99+' : grpUnread}
+              </span>
+            )}
+            <span className="shrink-0 text-[10px] text-slate-400 tabular-nums">
+              {grp.memberIds.length + 1} TV
+            </span>
+          </div>
+        </div>
+        <p
+          className={`mt-0.5 truncate text-[11px] ${
+            grpUnread > 0 ? 'font-medium text-slate-200' : 'text-slate-400'
+          }`}
+        >
+          {lastMsg
+            ? `${lastMsg.isMc ? mcName : lastMsg.senderName}: ${lastMsg.text}`
+            : grp.topic || 'Chưa có tin nhắn'}
+        </p>
+      </button>
+      <button
+        type="button"
+        onClick={() => onDeleteGroup(grp)}
+        title="Xóa nhóm"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-rose-500/15 hover:text-rose-300"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+});
+
+const ShowbizGroupMessageRow = React.memo(function ShowbizGroupMessageRow({
+  msg,
+  groupId,
+  onToggleLike,
+}: {
+  msg: ShowbizPhoneMessage;
+  groupId: string;
+  onToggleLike: (groupId: string, msgId: string) => void;
+}) {
+  return (
+    <div className={`flex flex-col ${msg.isMc ? 'items-end' : 'items-start'}`}>
+      {!msg.isMc && (
+        <span className="mb-0.5 px-1 text-[10px] font-semibold text-sky-300">
+          {msg.senderName}
+        </span>
+      )}
+      <div
+        className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words transition-colors ${
+          msg.isMc
+            ? msg.liked
+              ? 'bg-sky-500/24 text-sky-50 ring-1 ring-inset ring-rose-400/45'
+              : 'bg-sky-500/24 text-sky-50 ring-1 ring-inset ring-sky-400/30'
+            : msg.liked
+              ? 'bg-[#0d1524] text-slate-100 ring-1 ring-inset ring-rose-400/40'
+              : 'bg-[#0d1524] text-slate-100 ring-1 ring-inset ring-white/[0.08]'
+        }`}
+      >
+        {msg.text}
+      </div>
+      <div
+        className={`mt-1 flex items-center gap-1.5 px-1 ${
+          msg.isMc ? 'flex-row-reverse' : 'flex-row'
+        }`}
+      >
+        <span className="shrink-0 text-[10px] text-slate-500 whitespace-nowrap">
+          {formatRelativeTime(msg.createdAt)}
+        </span>
+        {!msg.isMc && msg.incomingSource && (
+          <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.2 text-[9.5px] font-medium text-indigo-200/90 ring-1 ring-inset ring-indigo-400/25 whitespace-nowrap">
+            {getShowbizIncomingSourceLabel(msg.incomingSource)}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => onToggleLike(groupId, msg.id)}
+          aria-label={msg.liked ? 'Bỏ thả tim tin nhắn' : 'Thả tim tin nhắn'}
+          aria-pressed={Boolean(msg.liked)}
+          title={msg.liked ? 'Bỏ thả tim tin nhắn' : 'Thả tim tin nhắn'}
+          className={`inline-flex min-h-[26px] min-w-[26px] shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-[10px] font-semibold transition-all active:scale-95 ${
+            msg.liked
+              ? 'bg-rose-500/18 text-rose-200 ring-1 ring-inset ring-rose-400/40 hover:bg-rose-500/28'
+              : 'text-slate-500 hover:bg-rose-500/12 hover:text-rose-300'
+          }`}
+        >
+          <Heart
+            className={`h-3 w-3 shrink-0 ${
+              msg.liked ? 'fill-rose-400 text-rose-400' : ''
+            }`}
+          />
+          {msg.liked && <span className="tabular-nums">1</span>}
+        </button>
+      </div>
+    </div>
+  );
+});
+
+const ShowbizSocialPostRow = React.memo(function ShowbizSocialPostRow({
+  post,
+  mcName,
+  mcHandle,
+  mcAvatarData,
+  authorContact,
+  isReacting,
+  isAttachingHere,
+  attachOpen,
+  commentDraft,
+  onDeletePost,
+  onOpenLightbox,
+  onTriggerPickPostImage,
+  onRemoveImage,
+  onToggleAttachPanel,
+  onCloseAttachPanel,
+  onPasteClipboard,
+  onPasteFile,
+  onNotifyError,
+  onToggleLike,
+  onToggleShare,
+  onRefreshInteractions,
+  onBridgeToStory,
+  onChangeCommentDraft,
+  onSubmitComment,
+}: {
+  post: ShowbizPhonePost;
+  mcName: string;
+  mcHandle: string;
+  mcAvatarData?: string;
+  authorContact?: ShowbizPhoneContact;
+  isReacting: boolean;
+  isAttachingHere: boolean;
+  attachOpen: boolean;
+  commentDraft: string;
+  onDeletePost: (postId: string) => void;
+  onOpenLightbox: (url: string) => void;
+  onTriggerPickPostImage: (postId: string) => void;
+  onRemoveImage: (postId: string) => void;
+  onToggleAttachPanel: (postId: string) => void;
+  onCloseAttachPanel: () => void;
+  onPasteClipboard: (postId: string) => void;
+  onPasteFile: (postId: string, file: File) => void;
+  onNotifyError: (msg: string) => void;
+  onToggleLike: (postId: string) => void;
+  onToggleShare: (postId: string) => void;
+  onRefreshInteractions: (post: ShowbizPhonePost) => void;
+  onBridgeToStory: (post: ShowbizPhonePost) => void;
+  onChangeCommentDraft: (postId: string, value: string) => void;
+  onSubmitComment: (post: ShowbizPhonePost) => void;
+}) {
+  const isDramaPost = isShowbizDramaPost(post);
+  const accountLabel = post.isMc
+    ? 'Main'
+    : getShowbizAccountTypeLabel(post.authorType);
+  const fCount =
+    post.authorFollowers ??
+    authorContact?.followers ??
+    (!post.isMc
+      ? lookupRealWorldCelebrityFollowers(post.authorName)?.followers
+      : undefined);
+  const fDelta = post.authorFollowerDelta ?? authorContact?.followerDelta;
+
+  return (
+    <article className="space-y-2.5 rounded-2xl bg-[#131d2f]/95 p-3.5 ring-1 ring-white/[0.08]">
+      {/* Post Header */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <ContactAvatar
+            name={post.isMc ? mcName : post.authorName}
+            avatarData={
+              post.isMc
+                ? mcAvatarData || post.authorAvatarData
+                : post.authorAvatarData
+            }
+            size="sm"
+            lazy
+          />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-bold text-slate-100">
+                {post.isMc ? mcName : post.authorName}
+              </span>
+              {post.verified && (
+                <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              )}
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset whitespace-nowrap ${
+                  post.isMc
+                    ? 'bg-sky-500/20 text-sky-200 ring-sky-400/35'
+                    : getAccountBadgeClasses(post.authorType)
+                }`}
+              >
+                {accountLabel}
+              </span>
+              {isDramaPost && (
+                <span className="shrink-0 rounded bg-amber-500/14 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/30 whitespace-nowrap">
+                  Drama
+                </span>
+              )}
+              <span className="truncate text-[11px] text-slate-400">
+                {post.isMc ? mcHandle : post.authorHandle}
+              </span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500">
+              <span className="whitespace-nowrap">
+                {formatRelativeTime(post.createdAt)}
+              </span>
+              {fCount && fCount > 0 ? (
+                <span className="inline-flex items-center gap-1 text-slate-400 whitespace-nowrap tabular-nums">
+                  <span>·</span>
+                  <span>{formatFollowerCount(fCount)} follower</span>
+                  {typeof fDelta === 'number' && fDelta !== 0 && (
+                    <span
+                      title={
+                        authorContact?.followerEventReason ||
+                        'Biến động follower từ sự kiện gần đây'
+                      }
+                      className={`inline-flex items-center gap-0.5 font-semibold ${
+                        fDelta > 0 ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      {fDelta > 0 ? (
+                        <TrendingUp className="h-2.5 w-2.5 shrink-0" />
+                      ) : (
+                        <TrendingDown className="h-2.5 w-2.5 shrink-0" />
+                      )}
+                      <span>{formatFollowerDelta(fDelta)}</span>
+                    </span>
+                  )}
+                </span>
+              ) : null}
+              {post.locationTag ? <span>· {post.locationTag}</span> : null}
+              {post.lastRefreshedAt ? (
+                <span>
+                  · Làm mới {formatRelativeTime(post.lastRefreshedAt)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onDeletePost(post.id)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-white/[0.06] hover:text-rose-300"
+          title="Xóa bài đăng"
+          aria-label="Xóa bài đăng"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Post Body */}
+      {post.content && (
+        <p className="text-xs leading-relaxed whitespace-pre-wrap text-slate-100">
+          {post.content}
+        </p>
+      )}
+
+      {/* Attached Photo inside Post Card */}
+      {post.imageData && (
+        <div className="space-y-1.5">
+          <ResolvedPostImage
+            src={post.imageData}
+            keyHint={`post_img_${post.id}`}
+            alt={`Ảnh bài đăng của ${post.isMc ? mcName : post.authorName}`}
+            lazy
+            onClick={onOpenLightbox}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11px] text-slate-400">
+            <span className="min-w-0 truncate">
+              {post.imageCaption
+                ? post.imageCaption
+                : post.imageUpdatedAt
+                  ? `Ảnh đính kèm · ${formatRelativeTime(post.imageUpdatedAt)}`
+                  : 'Ảnh đính kèm'}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onTriggerPickPostImage(post.id)}
+                disabled={isAttachingHere}
+                className="shrink-0 rounded-lg bg-white/[0.06] px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/[0.11] whitespace-nowrap"
+              >
+                Thay ảnh
+              </button>
+              <button
+                type="button"
+                onClick={() => onRemoveImage(post.id)}
+                className="shrink-0 rounded-lg bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-slate-400 hover:bg-rose-500/18 hover:text-rose-200 whitespace-nowrap"
+              >
+                Gỡ ảnh
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Paste / Select Photo Drawer for Existing Post */}
+      {attachOpen && (
+        <div className="space-y-2 rounded-xl bg-[#0d1524] p-2.5 ring-1 ring-sky-400/25">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="min-w-0 font-semibold text-sky-200">
+              Gắn / Dán ảnh vào bài đăng này (giữ nguyên bài gốc)
+            </span>
+            <button
+              type="button"
+              onClick={onCloseAttachPanel}
+              className="shrink-0 rounded p-0.5 text-slate-400 hover:text-slate-200"
+              aria-label="Đóng khung gắn ảnh"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onTriggerPickPostImage(post.id)}
+              disabled={isAttachingHere}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-sky-500/20 px-3 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/30 hover:bg-sky-500/28 whitespace-nowrap"
+            >
+              {isAttachingHere ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>Chọn ảnh từ máy</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onPasteClipboard(post.id)}
+              disabled={isAttachingHere}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.07] px-3 text-xs font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12] whitespace-nowrap"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+              <span>Dán từ Clipboard</span>
+            </button>
+            <input
+              type="text"
+              readOnly
+              value=""
+              onPaste={(e) => {
+                const pasted = extractImageFileFromDataTransfer(
+                  e.clipboardData,
+                );
+                if (pasted) {
+                  e.preventDefault();
+                  onPasteFile(post.id, pasted);
+                } else {
+                  onNotifyError('Không tìm thấy ảnh trong nội dung vừa dán.');
+                }
+              }}
+              placeholder="Hoặc nhấn vào đây rồi Ctrl+V / Dán ảnh..."
+              className="min-h-[36px] min-w-[160px] flex-1 rounded-lg bg-[#141e30] px-2.5 text-[11px] text-slate-200 placeholder:text-slate-400 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+            />
+          </div>
+        </div>
+      )}
+
+      {post.hashtags && post.hashtags.length > 0 && (
+        <div className="flex flex-wrap gap-x-2 gap-y-1 text-[11px] font-medium text-sky-300">
+          {post.hashtags.map((tag) => (
+            <span key={tag}>{tag}</span>
+          ))}
+        </div>
+      )}
+
+      {/* Action Bar: Likes, Shares, Comments, Attach Photo, Refresh Interactions, Bridge to Story */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onToggleLike(post.id)}
+            className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors tabular-nums whitespace-nowrap ${
+              post.likedByMc
+                ? 'bg-rose-500/16 text-rose-200 ring-1 ring-inset ring-rose-400/30'
+                : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.09]'
+            }`}
+            title="Thích bài viết"
+          >
+            <Heart
+              className={`h-3.5 w-3.5 shrink-0 ${
+                post.likedByMc ? 'fill-rose-400 text-rose-400' : ''
+              }`}
+            />
+            <span>{formatCompactCount(post.likes)}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleShare(post.id)}
+            className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors tabular-nums whitespace-nowrap ${
+              post.sharedByMc
+                ? 'bg-sky-500/18 text-sky-200 ring-1 ring-inset ring-sky-400/30'
+                : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.09]'
+            }`}
+            title="Chia sẻ bài viết"
+          >
+            <Share2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{formatCompactCount(post.shares || 0)}</span>
+          </button>
+
+          <span className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-white/[0.04] px-2.5 text-xs font-medium text-slate-300 tabular-nums whitespace-nowrap">
+            <MessageCircle className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+            <span>{post.comments.length}</span>
+          </span>
+
+          <button
+            type="button"
+            onClick={() => onToggleAttachPanel(post.id)}
+            disabled={isAttachingHere}
+            className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              attachOpen || post.imageData
+                ? 'bg-indigo-500/18 text-indigo-200 ring-1 ring-inset ring-indigo-400/30'
+                : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.09]'
+            }`}
+            title="Gắn hoặc dán ảnh trực tiếp vào bài đăng này"
+          >
+            {isAttachingHere ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            ) : (
+              <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{post.imageData ? 'Đổi ảnh' : 'Gắn ảnh'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onRefreshInteractions(post)}
+            disabled={isReacting}
+            className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors disabled:opacity-45 whitespace-nowrap ${
+              post.imageData
+                ? 'bg-amber-500/18 text-amber-200 ring-1 ring-inset ring-amber-400/35 hover:bg-amber-500/26'
+                : 'bg-white/[0.06] text-slate-200 ring-1 ring-inset ring-white/[0.09] hover:bg-white/[0.11]'
+            }`}
+            title="Làm mới lượt thích, chia sẻ và bình luận đa nguồn theo nội dung & ảnh đính kèm"
+          >
+            {isReacting ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-300" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>Refresh tương tác</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onBridgeToStory(post)}
+          className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-emerald-500/16 px-3 text-xs font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/30 transition-colors hover:bg-emerald-500/24 whitespace-nowrap"
+        >
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {post.bridgedToStoryAt ? 'Đưa lại vào truyện' : 'Đưa vào truyện'}
+          </span>
+        </button>
+      </div>
+
+      {/* Multi-source Comments */}
+      {post.comments.length > 0 && (
+        <div className="space-y-2 rounded-xl bg-[#0d1524]/90 p-2.5 ring-1 ring-white/[0.05]">
+          {post.comments.map((cm) => {
+            const group = cm.isMc ? 'mc' : cm.authorGroup || 'netizen';
+            const badgeText = cm.isMc
+              ? 'Main'
+              : cm.authorBadge || getShowbizCommentGroupLabel(group);
+            return (
+              <div
+                key={cm.id}
+                className="flex items-start justify-between gap-2 text-xs leading-relaxed"
+              >
+                <div className="min-w-0 flex-1">
+                  <span
+                    className={`font-semibold ${
+                      cm.isMc ? 'text-sky-300' : 'text-slate-100'
+                    }`}
+                  >
+                    {cm.isMc ? mcName : cm.authorName}
+                  </span>
+                  {(cm.isMc ? mcHandle : cm.authorHandle) && (
+                    <span className="ml-1 text-[10.5px] font-medium text-slate-400">
+                      {cm.isMc ? mcHandle : cm.authorHandle}
+                    </span>
+                  )}
+                  <span
+                    className={`ml-1.5 inline-block rounded px-1.5 py-0.2 align-middle text-[10px] font-medium ring-1 ring-inset ${getCommentBadgeClasses(group)}`}
+                  >
+                    {badgeText}
+                  </span>
+                  <span className="text-slate-500">: </span>
+                  <span className="text-slate-300">{cm.text}</span>
+                </div>
+                {typeof cm.likes === 'number' && cm.likes > 0 && (
+                  <span className="shrink-0 pt-0.5 text-[10px] text-slate-500 tabular-nums">
+                    ♥ {formatCompactCount(cm.likes)}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Inline MC Comment Input */}
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          value={commentDraft}
+          onChange={(e) => onChangeCommentDraft(post.id, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onSubmitComment(post);
+            }
+          }}
+          placeholder={`Bình luận với tư cách ${mcName} (${mcHandle})...`}
+          className="min-h-[40px] min-w-0 flex-1 rounded-xl bg-[#0d1524] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none focus:ring-sky-400/50"
+        />
+        <button
+          type="button"
+          onClick={() => onSubmitComment(post)}
+          disabled={!commentDraft.trim() || isReacting}
+          className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-white/[0.07] px-3.5 text-xs font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12] disabled:opacity-40 whitespace-nowrap"
+        >
+          Gửi
+        </button>
+      </div>
+    </article>
+  );
+});
+
+export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
+  state,
+  onUpdatePhone,
+  onUpdatePhoneAiConfig,
+  onUpdateMemory,
+  onBridgeToStory,
+  onReturnToStory,
+  onShowBanner,
+}) => {
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const phone = state.showbizPhone || createDefaultShowbizPhoneState();
+  const autoSaveMemoryEnabled = phone.autoSaveNpcMemory !== false;
+  const hideDrama = Boolean(phone.hideDrama);
+  const mcProfile = useMemo(
+    () => getShowbizMcProfile(state),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      state.player,
+      state.companions,
+      state.activeCompanionId,
+      state.activeStoryCompanionId,
+      state.portraitBank?.portraits,
+      phone.customDisplayName,
+      phone.customHandle,
+    ],
+  );
+  const protectedMainKeys = useMemo(
+    () => buildShowbizProtectedMainKeys(state),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      state.player?.name,
+      mcProfile.realName,
+      mcProfile.name,
+      mcProfile.handle,
+      phone.customDisplayName,
+      phone.customHandle,
+    ],
+  );
+  const extraWorkTitleKeys = useMemo(
+    () => buildShowbizWorkTitleKeys(phone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [phone.musicReleases, phone.trendingVideos, phone.economy?.billboard, phone.economy?.melon],
+  );
+  const sanitizedPostsResult = useMemo(
+    () =>
+      cleanJunkShowbizPosts(phone.posts, {
+        protectedMainKeys,
+        extraWorkTitleKeys,
+      }),
+    [phone.posts, protectedMainKeys, extraWorkTitleKeys],
+  );
+  const cleanPosts = sanitizedPostsResult.posts;
+  const dramaPostCount = useMemo(
+    () => cleanPosts.filter((p) => isShowbizDramaPost(p)).length,
+    [cleanPosts],
+  );
+  const visiblePosts = useMemo(
+    () =>
+      hideDrama
+        ? cleanPosts.filter((p) => !isShowbizDramaPost(p))
+        : cleanPosts,
+    [cleanPosts, hideDrama],
+  );
+  const hiddenDramaCount = Math.max(0, cleanPosts.length - visiblePosts.length);
+  const creatorAudienceSnapshot = useMemo(
+    () => syncYoutubeSubLeaderboard(state, phone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      phone.creatorStats,
+      phone.youtubeSubLeaderboard,
+      phone.musicReleases,
+      phone.posts,
+      phone.contacts,
+      state.player?.name,
+      state.turns?.length,
+      state.memory?.entries?.length,
+      phone.customDisplayName,
+      phone.customHandle,
+    ],
+  );
+  const creatorStats = creatorAudienceSnapshot.creatorStats;
+  const mainYoutubeSubRank = creatorAudienceSnapshot.mainRankInTop20;
+  const runtime = useMemo(
+    () => resolveShowbizPhoneRuntimeSummary(state.config),
+    [state.config],
+  );
+
+  const [activeTab, setActiveTab] = useState<PhoneTab>('home');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [wallpaperPanelOpen, setWallpaperPanelOpen] = useState(false);
+  const [wallpaperUploading, setWallpaperUploading] = useState(false);
+
+  // Incoming Messages (Chủ động nhắn tới) state — strictly on-demand, zero background API calls
+  const [incomingPanelOpen, setIncomingPanelOpen] = useState(false);
+  const [incomingFocus, setIncomingFocus] = useState<ShowbizIncomingFocus>('all');
+  const [incomingLoading, setIncomingLoading] = useState(false);
+
+  // Dynamic Wallpaper + Economy (Charts, Stocks/Crypto, Bank & Business) scoped per save
+  const latestTurnForWallpaper = state.turns?.length
+    ? state.turns[state.turns.length - 1]
+    : null;
+  const resolvedWallpaper = useMemo(
+    () => resolveShowbizWallpaper(state, phone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      phone.wallpaper,
+      state.world,
+      state.memory?.storyClock,
+      latestTurnForWallpaper,
+      state.turns?.length,
+    ],
+  );
+  const { resolvedUrl: resolvedCustomWallpaperUrl } = useResolvedMediaUrl(
+    resolvedWallpaper.customImageData,
+    {
+      keyHint: `sb_wp_${mcProfile.realName}`,
+      pageIndex: null,
+      kind: 'misc',
+      enabled:
+        resolvedWallpaper.mode === 'custom' &&
+        Boolean(resolvedWallpaper.customImageData),
+    },
+  );
+  const economy = useMemo(
+    () => ensureShowbizEconomyState(state, phone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      phone.economy,
+      phone.posts,
+      phone.contacts,
+      state.player,
+      state.world,
+      state.turns?.length,
+    ],
+  );
+  const netWorthSummary = useMemo(
+    () => computeShowbizNetWorthSummary(economy),
+    [economy],
+  );
+  const handleUpdateEconomy = useCallback(
+    (updater: (prev: ShowbizEconomyState) => ShowbizEconomyState) => {
+      onUpdatePhone((prev) => {
+        const currentEco = ensureShowbizEconomyState(stateRef.current, prev);
+        return {
+          ...prev,
+          economy: updater(currentEco),
+        };
+      });
+    },
+    [onUpdatePhone],
+  );
+
+  const handleSelectWallpaperAuto = () => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      wallpaper: {
+        ...(prev.wallpaper || {}),
+        mode: 'auto',
+        locked: false,
+      },
+    }));
+    onShowBanner?.('Đã bật ảnh nền tự đổi theo giờ & bối cảnh truyện.', 'info');
+  };
+
+  const handleSelectWallpaperPreset = (themeId: ShowbizWallpaperThemeId) => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      wallpaper: {
+        ...(prev.wallpaper || {}),
+        mode: 'preset',
+        presetId: themeId,
+        locked: false,
+      },
+    }));
+  };
+
+  const handleToggleWallpaperLock = () => {
+    onUpdatePhone((prev) => {
+      const currentWp = prev.wallpaper || { mode: 'auto' as const };
+      const nextLocked = !currentWp.locked;
+      return {
+        ...prev,
+        wallpaper: {
+          ...currentWp,
+          locked: nextLocked,
+          lastAutoThemeId: resolvedWallpaper.theme.id,
+          lastAutoReason: resolvedWallpaper.reason,
+        },
+      };
+    });
+  };
+
+  const handleUploadCustomWallpaper = async (file: File) => {
+    setWallpaperUploading(true);
+    try {
+      const prepared = await prepareChatImageFile(file, {
+        maxInputMb: state.config.chatImageMaxInputMb ?? 20,
+        maxDimension: 1400,
+        quality: 0.84,
+      });
+      if (!prepared.ok || !prepared.dataUrl) {
+        onShowBanner?.(
+          prepared.error || 'Không thể xử lý tệp ảnh nền đã chọn.',
+          'err',
+        );
+        return;
+      }
+      const wallpaperKey = `sb_wp_${Date.now()}`;
+      const storedKey =
+        (await storeDataUrlInMediaVault(wallpaperKey, prepared.dataUrl)) ||
+        prepared.dataUrl;
+      onUpdatePhone((prev) => ({
+        ...prev,
+        wallpaper: {
+          ...(prev.wallpaper || {}),
+          mode: 'custom',
+          customImageData: storedKey,
+          locked: true,
+        },
+      }));
+      onShowBanner?.('Đã đặt ảnh nền iPhone tùy chỉnh cho save này.', 'info');
+    } catch (err) {
+      onShowBanner?.(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tải ảnh nền. Hãy thử tệp ảnh khác.',
+        'err',
+      );
+    } finally {
+      setWallpaperUploading(false);
+    }
+  };
+
+  const handleClearCustomWallpaper = () => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      wallpaper: {
+        mode: 'auto',
+        locked: false,
+      },
+    }));
+    onShowBanner?.('Đã xóa ảnh tùy chỉnh và quay về ảnh nền tự động.', 'info');
+  };
+
+  // Quick inline editor for custom MXH display name & @handle (scoped strictly to Showbiz Phone per save)
+  const [identityEditorOpen, setIdentityEditorOpen] = useState(false);
+  const [socialNameDraft, setSocialNameDraft] = useState(
+    mcProfile.customDisplayName || mcProfile.name,
+  );
+  const [socialHandleDraft, setSocialHandleDraft] = useState(
+    mcProfile.customHandle || mcProfile.handle,
+  );
+  const [handleManuallyEdited, setHandleManuallyEdited] = useState(
+    Boolean(mcProfile.customHandle),
+  );
+
+  useEffect(() => {
+    if (!identityEditorOpen) {
+      setSocialNameDraft(mcProfile.customDisplayName || mcProfile.name);
+      setSocialHandleDraft(mcProfile.customHandle || mcProfile.handle);
+      setHandleManuallyEdited(Boolean(mcProfile.customHandle));
+    }
+  }, [
+    identityEditorOpen,
+    mcProfile.customDisplayName,
+    mcProfile.customHandle,
+    mcProfile.name,
+    mcProfile.handle,
+  ]);
+
+  // Lightweight 24h iOS status bar clock (syncs to storyClock when enabled, otherwise local time)
+  const [localClockText, setLocalClockText] = useState<string>(() => {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
+  useEffect(() => {
+    const syncClock = () => {
+      const now = new Date();
+      const next = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      setLocalClockText((prev) => (prev === next ? prev : next));
+    };
+    const timer = window.setInterval(syncClock, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const storyClock = state.memory?.storyClock;
+  const iosClockText =
+    storyClock?.enabled && storyClock?.initialized
+      ? `${String(storyClock.hour ?? 0).padStart(2, '0')}:${String(storyClock.minute ?? 0).padStart(2, '0')}`
+      : localClockText;
+
+  // Dedicated AI settings local form
+  const dedicatedCfg = state.config.showbizPhoneConfig || {};
+  const [cfgUrl, setCfgUrl] = useState(dedicatedCfg.proxyUrl || '');
+  const [cfgKey, setCfgKey] = useState(dedicatedCfg.proxyKey || '');
+  const [cfgModel, setCfgModel] = useState(
+    dedicatedCfg.model || state.config.taskModels?.showbizPhone || '',
+  );
+  const [cfgProtocol, setCfgProtocol] = useState<ApiProtocol | ''>(
+    dedicatedCfg.apiProtocol || '',
+  );
+  const [cfgUseProxy, setCfgUseProxy] = useState<boolean>(
+    typeof dedicatedCfg.useServerProxy === 'boolean'
+      ? dedicatedCfg.useServerProxy
+      : typeof state.config.useServerProxy === 'boolean'
+        ? state.config.useServerProxy
+        : true,
+  );
+  const [testingConn, setTestingConn] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  const threadCountById = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const [id, msgs] of Object.entries(phone.dmThreads || {})) {
+      if (Array.isArray(msgs) && msgs.length > 0) {
+        counts[id] = msgs.length;
+      }
+    }
+    return counts;
+  }, [phone.dmThreads]);
+
+  // Tự động lọc sạch các mục rác/trùng (danh bạ + bài đăng/bình luận Insta) ngay cả khi save cũ bị lẫn
+  // Luôn dùng mcProfile.realName (thẻ Main thật của save) để loại trừ Main khỏi danh bạ NPC mà không làm ảnh hưởng nghệ danh MXH
+  const sanitizedContactsResult = useMemo(
+    () =>
+      cleanJunkShowbizContacts(phone.contacts, mcProfile.realName, {
+        threadCountById,
+        extraWorkTitleKeys,
+      }),
+    [phone.contacts, mcProfile.realName, threadCountById, extraWorkTitleKeys],
+  );
+  const cleanContacts = sanitizedContactsResult.contacts;
+
+  const autoCleanedSignatureRef = useRef<string>('');
+  const dmListScrollRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const hasContactJunk = sanitizedContactsResult.removedCount > 0;
+    const hasPostJunk =
+      sanitizedPostsResult.removedPostsCount > 0 ||
+      sanitizedPostsResult.removedCommentsCount > 0;
+    if (!hasContactJunk && !hasPostJunk) return;
+    const sig = `${phone.contacts.map((c) => `${c.id}:${c.name}`).join('|')}#${phone.posts.length}:${sanitizedPostsResult.removedPostsCount}:${sanitizedPostsResult.removedCommentsCount}`;
+    if (autoCleanedSignatureRef.current === sig) return;
+    autoCleanedSignatureRef.current = sig;
+
+    let cancelled = false;
+    const runCleanup = () => {
+      if (cancelled) return;
+      onUpdatePhone((prev) => {
+        const counts: Record<string, number> = {};
+        for (const [id, msgs] of Object.entries(prev.dmThreads || {})) {
+          if (Array.isArray(msgs) && msgs.length > 0) counts[id] = msgs.length;
+        }
+        const prevWorkTitles = buildShowbizWorkTitleKeys(prev);
+        const nextCleanContacts = cleanJunkShowbizContacts(
+          prev.contacts,
+          mcProfile.realName,
+          {
+            threadCountById: counts,
+            extraWorkTitleKeys: prevWorkTitles,
+          },
+        );
+        const nextCleanPosts = cleanJunkShowbizPosts(prev.posts, {
+          protectedMainKeys,
+          extraWorkTitleKeys: prevWorkTitles,
+        });
+        const contactsChanged = nextCleanContacts.removedCount > 0;
+        const postsChanged =
+          nextCleanPosts.removedPostsCount > 0 ||
+          nextCleanPosts.removedCommentsCount > 0;
+        if (!contactsChanged && !postsChanged) return prev;
+        const remapped = contactsChanged
+          ? remapShowbizPhoneContactIds(
+              prev,
+              nextCleanContacts.contacts,
+              nextCleanContacts.mergedIdMap,
+            )
+          : prev;
+        return postsChanged
+          ? { ...remapped, posts: nextCleanPosts.posts }
+          : remapped;
+      });
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(runCleanup, { timeout: 350 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = win.setTimeout(runCleanup, 150);
+    return () => {
+      cancelled = true;
+      win.clearTimeout(timer);
+    };
+  }, [
+    sanitizedContactsResult.removedCount,
+    sanitizedPostsResult.removedPostsCount,
+    sanitizedPostsResult.removedCommentsCount,
+    phone.contacts,
+    phone.posts.length,
+    mcProfile.realName,
+    protectedMainKeys,
+    onUpdatePhone,
+  ]);
+
+  // Dấu vân tay nhẹ cho trạng thái "Đồng bộ 1 lượt" theo từng save để các lần mở sau vào nhanh
+  const currentSaveSyncFingerprint = useMemo(() => {
+    const assets = state.player?.assets;
+    return [
+      state.activeSlotId || 'active',
+      state.activeStoryCompanionId || 'none',
+      (state.player?.name || '').trim(),
+      (state.player?.handle || '').trim(),
+      assets
+        ? `${Math.round(assets.cashUsd || 0)}:${assets.realEstate?.length || 0}:${assets.garage?.length || 0}:${assets.equipmentCatalog?.length || 0}`
+        : '0',
+      state.turns?.length || 0,
+      state.portraitBank?.portraits?.length || 0,
+      phone.contacts.length,
+      phone.posts.length,
+    ].join('|');
+  }, [
+    state.activeSlotId,
+    state.activeStoryCompanionId,
+    state.player?.name,
+    state.player?.handle,
+    state.player?.assets,
+    state.turns?.length,
+    state.portraitBank?.portraits?.length,
+    phone.contacts.length,
+    phone.posts.length,
+  ]);
+
+  const isOneTapSyncedForCurrentSave = Boolean(
+    phone.oneTapSyncCompletedAt &&
+      phone.oneTapSyncSaveFingerprint === currentSaveSyncFingerprint,
+  );
+  const [oneTapSyncing, setOneTapSyncing] = useState(false);
+
+  // Tự động đồng bộ dấu tích xanh (bluecheck), số follower thật ngoài đời của ngôi sao
+  // và khởi tạo BXH 20 Sub YouTube / Follow Insta trong idle callback để không khựng khi mở iPhone trên mobile
+  const reputationSyncSigRef = useRef<string>('');
+  useEffect(() => {
+    // Nếu save hiện tại đã chạy "Đồng bộ 1 lượt" với đúng dấu vân tay hiện tại, bỏ qua quét nền dư thừa để vào nhanh
+    if (
+      isOneTapSyncedForCurrentSave &&
+      phone.creatorStats &&
+      phone.youtubeSubLeaderboard &&
+      phone.youtubeSubLeaderboard.length >= 20
+    ) {
+      return;
+    }
+    const portraitSig = (state.portraitBank?.portraits || [])
+      .map((p) => `${p.name}:${p.role || ''}`)
+      .join(',');
+    const contactSig = phone.contacts
+      .map(
+        (c) =>
+          `${c.id}:${c.name}:${c.role || ''}:${c.verified ? 1 : 0}:${c.followers || 0}:${c.appliedFollowerEventIds?.length || 0}`,
+      )
+      .join('|');
+    const postSig = (phone.posts || [])
+      .slice(0, 24)
+      .map((p) => `${p.id}:${p.verified ? 1 : 0}:${p.authorFollowers || 0}`)
+      .join('|');
+    const eventSig = `${state.turns?.length || 0}:${state.memory?.entries?.length || 0}:${phone.youtubeSubLeaderboard?.length || 0}:${phone.creatorStats ? 1 : 0}`;
+    const fullSig = `${portraitSig}#${contactSig}#${postSig}#${eventSig}`;
+    if (reputationSyncSigRef.current === fullSig) return;
+    reputationSyncSigRef.current = fullSig;
+
+    let cancelled = false;
+    const runSync = () => {
+      if (cancelled) return;
+      const curState = stateRef.current;
+      const curPhone = curState.showbizPhone || phone;
+      const result = reconcileShowbizPhoneReputation(curState, curPhone);
+      const needsAudienceInit =
+        !curPhone.creatorStats ||
+        !curPhone.youtubeSubLeaderboard ||
+        curPhone.youtubeSubLeaderboard.length < 20;
+      if (!result.changed && !needsAudienceInit) return;
+      onUpdatePhone((prev) => {
+        const reconciled = reconcileShowbizPhoneReputation(
+          stateRef.current,
+          prev,
+        );
+        let nextPhone = reconciled.changed ? reconciled.nextPhone : prev;
+        if (
+          !nextPhone.creatorStats ||
+          !nextPhone.youtubeSubLeaderboard ||
+          nextPhone.youtubeSubLeaderboard.length < 20
+        ) {
+          const synced = syncYoutubeSubLeaderboard(stateRef.current, nextPhone);
+          nextPhone = {
+            ...nextPhone,
+            creatorStats: synced.creatorStats,
+            youtubeSubLeaderboard: synced.leaderboard,
+          };
+        }
+        return nextPhone;
+      });
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(runSync, { timeout: 450 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = win.setTimeout(runSync, 180);
+    return () => {
+      cancelled = true;
+      win.clearTimeout(timer);
+    };
+  }, [
+    state.portraitBank?.portraits,
+    phone.contacts,
+    phone.posts,
+    phone.creatorStats,
+    phone.youtubeSubLeaderboard,
+    state.turns?.length,
+    state.memory?.entries?.length,
+    onUpdatePhone,
+  ]);
+
+  // DM state
+  const [selectedContactId, setSelectedContactId] = useState<string>(
+    cleanContacts[0]?.id || '',
+  );
+  const [mobileDmThreadOpen, setMobileDmThreadOpen] = useState(false);
+  const [dmSearchQuery, setDmSearchQuery] = useState('');
+  const [dmFilterTab, setDmFilterTab] = useState<DmFilterTab>('all');
+  const [dmTimeFilter, setDmTimeFilter] = useState<DmTimeFilter>('all');
+  const [dmSectionOpen, setDmSectionOpen] = useState<{
+    known: boolean;
+    stranger: boolean;
+  }>({
+    known: true,
+    stranger: false,
+  });
+  const [dmDraft, setDmDraft] = useState('');
+  const [dmSending, setDmSending] = useState(false);
+  const [dmMemorySaving, setDmMemorySaving] = useState(false);
+  const [showContactMemories, setShowContactMemories] = useState(false);
+  const [addContactOpen, setAddContactOpen] = useState(false);
+  const [newContactName, setNewContactName] = useState('');
+  const [newContactRole, setNewContactRole] = useState('');
+  const [newContactRelation, setNewContactRelation] = useState('');
+
+  // Group state
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(
+    phone.groups[0]?.id || '',
+  );
+  const [mobileGroupOpen, setMobileGroupOpen] = useState(false);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupTopic, setNewGroupTopic] = useState('');
+  const [newGroupMemberIds, setNewGroupMemberIds] = useState<string[]>([]);
+  const [groupDraft, setGroupDraft] = useState('');
+  const [groupSending, setGroupSending] = useState(false);
+  const [groupMemorySaving, setGroupMemorySaving] = useState(false);
+
+  // Social feed state
+  const [postDraft, setPostDraft] = useState('');
+  const [postLocation, setPostLocation] = useState('');
+  const [postHashtags, setPostHashtags] = useState('');
+  const [postImageDraft, setPostImageDraft] = useState<string>('');
+  const [postImageMeta, setPostImageMeta] = useState<string>('');
+  const [postImageCaptionDraft, setPostImageCaptionDraft] = useState('');
+  const [uploadingImageScope, setUploadingImageScope] = useState<string | null>(
+    null,
+  );
+  const [attachPanelPostId, setAttachPanelPostId] = useState<string | null>(
+    null,
+  );
+  const [socialBusy, setSocialBusy] = useState(false);
+  const [reactingPostId, setReactingPostId] = useState<string | null>(null);
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>(
+    {},
+  );
+  const [sharingContactId, setSharingContactId] = useState<string | null>(null);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+
+  const composerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const postFileInputRef = useRef<HTMLInputElement | null>(null);
+  const wallpaperFileInputRef = useRef<HTMLInputElement | null>(null);
+  const postComposerRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingAttachPostIdRef = useRef<string | null>(null);
+
+  // Map portrait metadata để nhận diện NPC có trong Portrait Bank & ưu tiên thứ tự hiển thị
+  const portraitMetaByKey = useMemo(() => {
+    const map = new Map<
+      string,
+      { pinned: boolean; hasImage: boolean; isFeaturedTier: boolean }
+    >();
+    for (const p of state.portraitBank?.portraits || []) {
+      const k = normalizeCharacterKey(p.name);
+      if (!k) continue;
+      const tier = resolvePortraitRoleTier(p).tier;
+      map.set(k, {
+        pinned: Boolean(p.pinned),
+        hasImage: Boolean(p.imageData || p.referenceImageData),
+        isFeaturedTier: tier === 'main',
+      });
+    }
+    return map;
+  }, [state.portraitBank?.portraits]);
+
+  // Tập tên NPC đã được ghi nhận trong companion của save hiện tại
+  const companionNpcKeySet = useMemo(() => {
+    const set = new Set<string>();
+    const storyComp = getStoryBoundCompanionFromState(state);
+    for (const npc of storyComp?.npcs || []) {
+      const k = normalizeCharacterKey(npc?.name || '');
+      if (k) set.add(k);
+    }
+    return set;
+  }, [state]);
+
+  // Phân tách danh bạ DM thành 2 nhóm rõ ràng + lọc theo mốc thời gian hội thoại gần nhất:
+  // 1) 'Người quen' (NPC đã từng tương tác DM / có trí nhớ / có trong Portrait Bank / NPC đồng hành trong save)
+  // 2) 'Người lạ/Page' (các tài khoản không xác định, page hoặc liên hệ chưa tương tác)
+  const categorizedDmContacts = useMemo(() => {
+    const q = dmSearchQuery.trim();
+    const searchFiltered = q
+      ? cleanContacts.filter((c) =>
+          matchesQuery(
+            `${c.name} ${c.handle} ${c.role || ''} ${c.relation || ''} ${c.bio || ''}`,
+            q,
+          ),
+        )
+      : cleanContacts;
+
+    const nowDate = new Date();
+    const startOfToday = new Date(
+      nowDate.getFullYear(),
+      nowDate.getMonth(),
+      nowDate.getDate(),
+    ).getTime();
+    const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000;
+
+    const getConversationTs = (c: ShowbizPhoneContact): number => {
+      const msgs = phone.dmThreads[c.id] || [];
+      return msgs[msgs.length - 1]?.createdAt || c.lastActiveAt || 0;
+    };
+
+    const matchesTimeBucket = (ts: number, bucket: DmTimeFilter): boolean => {
+      if (bucket === 'all') return true;
+      if (!ts || ts <= 0) return false;
+      if (bucket === 'today') return ts >= startOfToday;
+      if (bucket === 'week') return ts >= startOfWeek;
+      return ts < startOfWeek;
+    };
+
+    const timeCounts = {
+      all: searchFiltered.length,
+      today: 0,
+      week: 0,
+      older: 0,
+    };
+
+    const filtered: ShowbizPhoneContact[] = [];
+    for (const c of searchFiltered) {
+      const ts = getConversationTs(c);
+      if (ts > 0) {
+        if (ts >= startOfToday) timeCounts.today += 1;
+        if (ts >= startOfWeek) timeCounts.week += 1;
+        else timeCounts.older += 1;
+      }
+      if (matchesTimeBucket(ts, dmTimeFilter)) {
+        filtered.push(c);
+      }
+    }
+
+    const isPageOrUnknownCue = (c: ShowbizPhoneContact) => {
+      const text = `${c.role || ''} ${c.handle || ''} ${c.bio || ''}`.toLowerCase();
+      return /\b(page|fanpage|báo|tạp chí|truyền thông|paparazzi|media|news|tin tức|hóng|kênh|brand|nhãn hàng|studio|công ty|ẩn danh|người lạ|không xác định|chưa rõ)\b/i.test(
+        text,
+      );
+    };
+
+    const knownScored: Array<{
+      contact: ShowbizPhoneContact;
+      hasMessages: boolean;
+      unreadCount: number;
+      lastTs: number;
+      score: number;
+    }> = [];
+    const strangerScored: Array<{
+      contact: ShowbizPhoneContact;
+      hasMessages: boolean;
+      unreadCount: number;
+      lastTs: number;
+      score: number;
+    }> = [];
+
+    for (const c of filtered) {
+      const msgs = phone.dmThreads[c.id] || [];
+      const hasMessages = msgs.length > 0;
+      const hasMcReply = msgs.some((m) => m.isMc);
+      const unreadCount = c.unreadCount || 0;
+      const lastTs = getConversationTs(c);
+      const key = normalizeCharacterKey(c.name);
+      const pMeta = key ? portraitMetaByKey.get(key) : undefined;
+      const inPortraitBank = Boolean(pMeta);
+      const inCompanion = Boolean(key && companionNpcKeySet.has(key));
+      const hasMemory = (c.memoryNotes?.length || 0) > 0;
+      const hasAvatar = Boolean(c.avatarData?.trim() || pMeta?.hasImage);
+      const hasRelation = Boolean(c.relation?.trim());
+      const looksLikePageOrUnknown = isPageOrUnknownCue(c);
+      const isExplicitExternalChannel =
+        c.contactChannel === 'fan' ||
+        c.contactChannel === 'stranger' ||
+        c.contactChannel === 'page';
+
+      // Giữ tin nhắn đến từ Fan / Người lạ / Page ở nhóm 'Người lạ/Page' cho tới khi Main phản hồi hoặc có trong Portrait Bank
+      const isKnown = isExplicitExternalChannel
+        ? inPortraitBank || hasMemory || hasMcReply
+        : hasMessages ||
+          hasMemory ||
+          inPortraitBank ||
+          (inCompanion && !looksLikePageOrUnknown) ||
+          (c.source === 'manual' && !looksLikePageOrUnknown);
+
+      if (isKnown) {
+        let score = 0;
+        if (pMeta?.pinned) score += 6;
+        if (pMeta?.isFeaturedTier) score += 4;
+        if (hasMemory) score += 4;
+        if (inPortraitBank) score += 3;
+        if (c.source === 'manual') score += 3;
+        if (hasAvatar) score += 2;
+        if (c.verified) score += 2;
+        if (hasRelation) score += 1;
+
+        knownScored.push({
+          contact: c,
+          hasMessages,
+          unreadCount,
+          lastTs,
+          score,
+        });
+      } else {
+        let score = 0;
+        if (c.verified) score += 2;
+        if (hasAvatar) score += 1;
+        strangerScored.push({
+          contact: c,
+          hasMessages,
+          unreadCount,
+          lastTs,
+          score,
+        });
+      }
+    }
+
+    knownScored.sort((a, b) => {
+      if ((a.unreadCount > 0) !== (b.unreadCount > 0)) {
+        return a.unreadCount > 0 ? -1 : 1;
+      }
+      if (a.hasMessages !== b.hasMessages) return a.hasMessages ? -1 : 1;
+      if (a.hasMessages && b.hasMessages && b.lastTs !== a.lastTs) {
+        return b.lastTs - a.lastTs;
+      }
+      if (b.score !== a.score) return b.score - a.score;
+      return a.contact.name.localeCompare(b.contact.name, 'vi');
+    });
+
+    strangerScored.sort((a, b) => {
+      if ((a.unreadCount > 0) !== (b.unreadCount > 0)) {
+        return a.unreadCount > 0 ? -1 : 1;
+      }
+      if (a.hasMessages !== b.hasMessages) return a.hasMessages ? -1 : 1;
+      if (a.hasMessages && b.hasMessages && b.lastTs !== a.lastTs) {
+        return b.lastTs - a.lastTs;
+      }
+      if (b.score !== a.score) return b.score - a.score;
+      return a.contact.name.localeCompare(b.contact.name, 'vi');
+    });
+
+    return {
+      totalMatched: filtered.length,
+      timeCounts,
+      known: knownScored.map((x) => x.contact),
+      stranger: strangerScored.map((x) => x.contact),
+    };
+  }, [
+    cleanContacts,
+    dmSearchQuery,
+    dmTimeFilter,
+    phone.dmThreads,
+    portraitMetaByKey,
+    companionNpcKeySet,
+  ]);
+
+  const unreadSummary = useMemo(() => {
+    let dmUnread = 0;
+    let groupUnread = 0;
+    const items: Array<{
+      id: string;
+      targetType: 'dm' | 'group';
+      targetId: string;
+      targetName: string;
+      senderName: string;
+      sourceLabel: string;
+      preview: string;
+      count: number;
+      createdAt: number;
+    }> = [];
+
+    for (const c of cleanContacts) {
+      const cnt = c.unreadCount || 0;
+      if (cnt <= 0) continue;
+      dmUnread += cnt;
+      const msgs = phone.dmThreads[c.id] || [];
+      const lastMsg = msgs[msgs.length - 1];
+      const sourceLabel = lastMsg?.incomingSource
+        ? getShowbizIncomingSourceLabel(lastMsg.incomingSource)
+        : getShowbizContactChannelLabel(c.contactChannel) || 'DM mới';
+      items.push({
+        id: `unread_dm_${c.id}`,
+        targetType: 'dm',
+        targetId: c.id,
+        targetName: c.name,
+        senderName: c.name,
+        sourceLabel,
+        preview: lastMsg?.text || 'Tin nhắn mới',
+        count: cnt,
+        createdAt: lastMsg?.createdAt || c.lastActiveAt || 0,
+      });
+    }
+
+    for (const g of phone.groups || []) {
+      const cnt = g.unreadCount || 0;
+      if (cnt <= 0) continue;
+      groupUnread += cnt;
+      const lastMsg = g.messages[g.messages.length - 1];
+      const sourceLabel = lastMsg?.incomingSource
+        ? getShowbizIncomingSourceLabel(lastMsg.incomingSource)
+        : g.groupCategory === 'family'
+          ? 'Nhóm gia đình'
+          : g.groupCategory === 'friends'
+            ? 'Nhóm bạn bè'
+            : 'Chat nhóm';
+      items.push({
+        id: `unread_grp_${g.id}`,
+        targetType: 'group',
+        targetId: g.id,
+        targetName: g.name,
+        senderName: lastMsg?.senderName || g.name,
+        sourceLabel,
+        preview: lastMsg?.text || 'Tin nhắn nhóm mới',
+        count: cnt,
+        createdAt: lastMsg?.createdAt || g.updatedAt || 0,
+      });
+    }
+
+    items.sort((a, b) => b.createdAt - a.createdAt);
+    return {
+      dmUnread,
+      groupUnread,
+      total: dmUnread + groupUnread,
+      items: items.slice(0, 6),
+    };
+  }, [cleanContacts, phone.dmThreads, phone.groups]);
+
+  const selectedContact = useMemo(
+    () =>
+      cleanContacts.find((c) => c.id === selectedContactId) ||
+      categorizedDmContacts.known[0] ||
+      categorizedDmContacts.stranger[0] ||
+      cleanContacts[0] ||
+      null,
+    [
+      cleanContacts,
+      selectedContactId,
+      categorizedDmContacts.known,
+      categorizedDmContacts.stranger,
+    ],
+  );
+
+  const selectedGroup = useMemo(
+    () =>
+      phone.groups.find((g) => g.id === selectedGroupId) ||
+      phone.groups[0] ||
+      null,
+    [phone.groups, selectedGroupId],
+  );
+
+  const selectedDmMessages: ShowbizPhoneMessage[] = useMemo(() => {
+    if (!selectedContact) return [];
+    return phone.dmThreads[selectedContact.id] || [];
+  }, [phone.dmThreads, selectedContact]);
+
+  const contactById = useMemo(() => {
+    const map = new Map<string, ShowbizPhoneContact>();
+    for (const c of cleanContacts) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [cleanContacts]);
+
+  const notify = (text: string, type: 'info' | 'err' = 'info') => {
+    onShowBanner?.(text, type);
+  };
+
+  // --- Shared Image Compression & IndexedDB Offload ---
+  const processAndStoreShowbizImage = async (
+    file: File,
+    keyScope: string,
+  ): Promise<{
+    ok: boolean;
+    storedRef?: string;
+    sizeKb?: number;
+    error?: string;
+  }> => {
+    setUploadingImageScope(keyScope);
+    try {
+      const prepared = await prepareChatImageFile(file, {
+        maxInputMb: state.config.chatImageMaxInputMb,
+        maxDimension: 1280,
+        quality: 0.82,
+        targetMaxPayloadKb: 480,
+      });
+      if (!prepared.ok || !prepared.dataUrl) {
+        return {
+          ok: false,
+          error: prepared.error || 'Không thể xử lý tệp ảnh đã chọn.',
+        };
+      }
+      const mediaKey = `showbiz_post:${keyScope}_${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      const storedRef =
+        (await storeDataUrlInMediaVault(mediaKey, prepared.dataUrl)) ||
+        prepared.dataUrl;
+      const sizeKb = Math.max(
+        1,
+        Math.round((prepared.compressedBytes || prepared.dataUrl.length) / 1024),
+      );
+      return { ok: true, storedRef, sizeKb };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Lỗi không xác định khi đọc/nén ảnh.',
+      };
+    } finally {
+      setUploadingImageScope(null);
+    }
+  };
+
+  const handleComposerImageFile = async (file: File) => {
+    const res = await processAndStoreShowbizImage(file, 'composer');
+    if (!res.ok || !res.storedRef) {
+      notify(res.error || 'Không thể đính kèm ảnh.', 'err');
+      return;
+    }
+    setPostImageDraft(res.storedRef);
+    setPostImageMeta(`${res.sizeKb} KB`);
+    notify(`Đã nén & gắn ảnh sống ảo (${res.sizeKb} KB).`, 'info');
+  };
+
+  const handleAttachImageToExistingPost = async (
+    postId: string,
+    file: File,
+  ) => {
+    const res = await processAndStoreShowbizImage(file, `post_${postId}`);
+    if (!res.ok || !res.storedRef) {
+      notify(res.error || 'Không thể gắn ảnh vào bài đăng.', 'err');
+      return;
+    }
+    const now = Date.now();
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) =>
+        p.id === postId
+          ? {
+              ...p,
+              imageData: res.storedRef,
+              imageUpdatedAt: now,
+            }
+          : p,
+      ),
+    }));
+    setAttachPanelPostId(null);
+    notify(
+      `Đã gắn ảnh vào bài đăng (${res.sizeKb} KB). Bấm "Refresh tương tác" để cập nhật like, share và bình luận theo bức ảnh!`,
+      'info',
+    );
+  };
+
+  const handlePasteFromClipboardApi = async (targetPostId: string | 'composer') => {
+    try {
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.clipboard ||
+        typeof navigator.clipboard.read !== 'function'
+      ) {
+        notify(
+          'Trình duyệt không hỗ trợ nút đọc clipboard trực tiếp. Hãy nhấn vào ô dán ảnh rồi bấm Ctrl+V (hoặc Dán trên điện thoại).',
+          'info',
+        );
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((t) => t.startsWith('image/'));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          const ext = imageType.split('/')[1] || 'png';
+          const file = new File([blob], `clipboard_${Date.now()}.${ext}`, {
+            type: imageType,
+          });
+          if (targetPostId === 'composer') {
+            await handleComposerImageFile(file);
+          } else {
+            await handleAttachImageToExistingPost(targetPostId, file);
+          }
+          return;
+        }
+      }
+      notify(
+        'Clipboard hiện không có hình ảnh nào. Hãy sao chép ảnh trước hoặc chọn ảnh từ máy.',
+        'err',
+      );
+    } catch {
+      notify(
+        'Không thể tự đọc clipboard trong khung nhúng. Hãy bấm vào ô dán ảnh rồi nhấn Ctrl+V / Dán để gắn ảnh.',
+        'info',
+      );
+    }
+  };
+
+  // --- Shared Memory Persistence for DM / Group Chat ---
+  const applyShowbizMemoryResult = (
+    result: ShowbizMemoryExtractionResult,
+    target:
+      | { kind: 'dm'; contactId: string }
+      | { kind: 'group'; groupId: string },
+  ) => {
+    const now = Date.now();
+    if (result.memoryEntry && onUpdateMemory) {
+      const knownNames = Array.from(
+        new Set([
+          mcProfile.realName,
+          mcProfile.name,
+          ...phone.contacts.map((c) => c.name),
+        ]),
+      ).filter(Boolean);
+      onUpdateMemory((prev) => ({
+        ...prev,
+        entries: mergeMemoryEntries(
+          prev.entries || [],
+          [result.memoryEntry!],
+          knownNames,
+        ),
+        lastSyncedAt: now,
+      }));
+    }
+
+    onUpdatePhone((prev) => {
+      const notesByContactId = new Map<
+        string,
+        { note: string; relationHint?: string }
+      >();
+      for (const item of result.npcNotes || []) {
+        notesByContactId.set(item.contactId, {
+          note: item.note,
+          relationHint: item.relationHint,
+        });
+      }
+
+      const nextContacts = prev.contacts.map((c) => {
+        const incoming = notesByContactId.get(c.id);
+        if (!incoming && !(target.kind === 'dm' && c.id === target.contactId)) {
+          return c;
+        }
+        const existingNotes = Array.isArray(c.memoryNotes) ? c.memoryNotes : [];
+        const dedupedNotes = incoming?.note
+          ? Array.from(new Set([...existingNotes, incoming.note])).slice(-12)
+          : existingNotes;
+        return {
+          ...c,
+          memoryNotes: dedupedNotes,
+          ...(incoming?.relationHint && !c.relation
+            ? { relation: incoming.relationHint }
+            : {}),
+          lastMemorySavedAt: now,
+        };
+      });
+
+      const nextGroups =
+        target.kind === 'group'
+          ? prev.groups.map((g) =>
+              g.id === target.groupId ? { ...g, lastMemorySavedAt: now } : g,
+            )
+          : prev.groups;
+
+      return {
+        ...prev,
+        contacts: nextContacts,
+        groups: nextGroups,
+      };
+    });
+  };
+
+  const handleSaveDmMemory = async (
+    contact: ShowbizPhoneContact,
+    messages: ShowbizPhoneMessage[],
+    isAuto = false,
+  ) => {
+    if (!messages.length || dmMemorySaving) return;
+    setDmMemorySaving(true);
+    try {
+      const res = await summarizeShowbizConversationForMemoryWithAi(
+        state,
+        { kind: 'dm', contact, messages },
+        { isAuto },
+      );
+      if (!res.ok) {
+        if (!isAuto) {
+          notify(res.error || 'Không thể lưu trí nhớ DM.', 'err');
+        }
+        return;
+      }
+      if (res.savedCount === 0) {
+        if (!isAuto) {
+          notify('Đoạn chat hiện chưa có chi tiết nổi bật mới để lưu.', 'info');
+        }
+        return;
+      }
+      applyShowbizMemoryResult(res, { kind: 'dm', contactId: contact.id });
+      if (!isAuto) {
+        notify(
+          `Đã lưu trí nhớ DM vào hồ sơ ${contact.name} & Trí nhớ dài hạn của save.`,
+          'info',
+        );
+      }
+    } finally {
+      setDmMemorySaving(false);
+    }
+  };
+
+  const handleSaveGroupMemory = async (
+    group: ShowbizPhoneGroup,
+    members: ShowbizPhoneContact[],
+    messages: ShowbizPhoneMessage[],
+    isAuto = false,
+  ) => {
+    if (!messages.length || groupMemorySaving) return;
+    setGroupMemorySaving(true);
+    try {
+      const res = await summarizeShowbizConversationForMemoryWithAi(
+        state,
+        { kind: 'group', group, members, messages },
+        { isAuto },
+      );
+      if (!res.ok) {
+        if (!isAuto) {
+          notify(res.error || 'Không thể lưu trí nhớ nhóm.', 'err');
+        }
+        return;
+      }
+      if (res.savedCount === 0) {
+        if (!isAuto) {
+          notify('Đoạn chat nhóm chưa có diễn biến mới nổi bật để lưu.', 'info');
+        }
+        return;
+      }
+      applyShowbizMemoryResult(res, { kind: 'group', groupId: group.id });
+      if (!isAuto) {
+        notify(
+          `Đã lưu trí nhớ nhóm "${group.name}" cho ${res.savedCount} NPC & Trí nhớ dài hạn.`,
+          'info',
+        );
+      }
+    } finally {
+      setGroupMemorySaving(false);
+    }
+  };
+
+  // --- Handlers: Thả tim tin nhắn (DM & Chat nhóm) ---
+  const handleToggleDmMessageLike = (contactId: string, messageId: string) => {
+    onUpdatePhone((prev) => {
+      const list = prev.dmThreads[contactId];
+      if (!Array.isArray(list) || !list.length) return prev;
+      const now = Date.now();
+      let changed = false;
+      const nextList = list.map((m) => {
+        if (m.id !== messageId) return m;
+        changed = true;
+        const nextLiked = !m.liked;
+        return {
+          ...m,
+          liked: nextLiked ? true : undefined,
+          likedAt: nextLiked ? now : undefined,
+        };
+      });
+      if (!changed) return prev;
+      return {
+        ...prev,
+        dmThreads: {
+          ...prev.dmThreads,
+          [contactId]: nextList,
+        },
+      };
+    });
+  };
+
+  const handleToggleGroupMessageLike = (groupId: string, messageId: string) => {
+    onUpdatePhone((prev) => {
+      let changed = false;
+      const now = Date.now();
+      const nextGroups = prev.groups.map((grp) => {
+        if (grp.id !== groupId) return grp;
+        const nextMsgs = grp.messages.map((m) => {
+          if (m.id !== messageId) return m;
+          changed = true;
+          const nextLiked = !m.liked;
+          return {
+            ...m,
+            liked: nextLiked ? true : undefined,
+            likedAt: nextLiked ? now : undefined,
+          };
+        });
+        return changed ? { ...grp, messages: nextMsgs } : grp;
+      });
+      if (!changed) return prev;
+      return {
+        ...prev,
+        groups: nextGroups,
+      };
+    });
+  };
+
+  // --- Handlers: Single-Tap Full Sync, Sync Contacts & Junk Clean ---
+  const handleOneTapFullSync = useCallback(async () => {
+    if (oneTapSyncing) return;
+    setOneTapSyncing(true);
+    const yieldFrame = () =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 0);
+      });
+
+    try {
+      const curState = stateRef.current;
+      let workingPhone: ShowbizPhoneState = curState.showbizPhone || phone;
+
+      // Bước 1: Đồng bộ hồ sơ nhân vật chính (@handle) & Tài sản riêng (BĐS, Garage, Studio/Catalog, tiền mặt)
+      await yieldFrame();
+      const playerHandle = sanitizeShowbizCustomHandle(curState.player?.handle || '');
+      const baseEconomy = ensureShowbizEconomyState(curState, workingPhone);
+      const syncedEconomy = curState.player?.assets
+        ? syncCharacterAssetsIntoEconomy(baseEconomy, curState.player.assets, {
+            syncCash: !baseEconomy.assetsSeededFromCharacterAt,
+          })
+        : baseEconomy;
+      workingPhone = {
+        ...workingPhone,
+        ...(playerHandle && !workingPhone.customHandle
+          ? { customHandle: playerHandle }
+          : {}),
+        economy: syncedEconomy,
+      };
+
+      // Bước 2: Đồng bộ danh bạ từ save hiện tại & lọc sạch tên rác/hư cấu khỏi danh bạ + feed Insta
+      await yieldFrame();
+      const contactSync = syncShowbizContactsFromCurrentSave(curState, workingPhone);
+      workingPhone = contactSync.nextPhone;
+
+      const dmCounts: Record<string, number> = {};
+      for (const [id, msgs] of Object.entries(workingPhone.dmThreads || {})) {
+        if (Array.isArray(msgs) && msgs.length > 0) dmCounts[id] = msgs.length;
+      }
+      const workTitles = buildShowbizWorkTitleKeys(workingPhone);
+      const mcReal = getShowbizMcProfile(curState).realName;
+      const mainKeys = buildShowbizProtectedMainKeys({
+        ...curState,
+        showbizPhone: workingPhone,
+      });
+
+      const cleanedContacts = cleanJunkShowbizContacts(
+        workingPhone.contacts,
+        mcReal,
+        {
+          threadCountById: dmCounts,
+          extraWorkTitleKeys: workTitles,
+        },
+      );
+      if (cleanedContacts.removedCount > 0) {
+        workingPhone = remapShowbizPhoneContactIds(
+          workingPhone,
+          cleanedContacts.contacts,
+          cleanedContacts.mergedIdMap,
+        );
+      }
+      const cleanedPosts = cleanJunkShowbizPosts(workingPhone.posts, {
+        protectedMainKeys: mainKeys,
+        extraWorkTitleKeys: workTitles,
+      });
+      if (
+        cleanedPosts.removedPostsCount > 0 ||
+        cleanedPosts.removedCommentsCount > 0
+      ) {
+        workingPhone = {
+          ...workingPhone,
+          posts: cleanedPosts.posts,
+        };
+      }
+
+      // Bước 3: Đồng bộ tích xanh, Follow Insta, Sub YouTube & BXH 20 kênh leo tháp
+      await yieldFrame();
+      const reconciled = reconcileShowbizPhoneReputation(curState, workingPhone);
+      workingPhone = reconciled.nextPhone;
+      const ytSynced = syncYoutubeSubLeaderboard(curState, workingPhone);
+      const now = Date.now();
+
+      const totalJunkCleaned =
+        contactSync.removedJunkCount +
+        cleanedContacts.removedCount +
+        cleanedPosts.removedPostsCount +
+        cleanedPosts.removedCommentsCount;
+      const reCount = syncedEconomy.realEstate?.length || 0;
+      const carCount = syncedEconomy.garage?.length || 0;
+
+      const finalFingerprint = [
+        curState.activeSlotId || 'active',
+        curState.activeStoryCompanionId || 'none',
+        (curState.player?.name || '').trim(),
+        (curState.player?.handle || '').trim(),
+        curState.player?.assets
+          ? `${Math.round(curState.player.assets.cashUsd || 0)}:${curState.player.assets.realEstate?.length || 0}:${curState.player.assets.garage?.length || 0}:${curState.player.assets.equipmentCatalog?.length || 0}`
+          : '0',
+        curState.turns?.length || 0,
+        curState.portraitBank?.portraits?.length || 0,
+        workingPhone.contacts.length,
+        workingPhone.posts.length,
+      ].join('|');
+
+      const summary = `${workingPhone.contacts.length} liên hệ · ${reCount} BĐS · ${carCount} xe · Insta ${formatCompactMediaCount(ytSynced.creatorStats.instaFollowers)} · YT ${formatCompactMediaCount(ytSynced.creatorStats.youtubeSubscribers)}`;
+
+      const finalPhone: ShowbizPhoneState = {
+        ...workingPhone,
+        creatorStats: ytSynced.creatorStats,
+        youtubeSubLeaderboard: ytSynced.leaderboard,
+        lastYoutubeBoardUpdatedAt: now,
+        lastSyncedAt: now,
+        oneTapSyncCompletedAt: now,
+        oneTapSyncSaveFingerprint: finalFingerprint,
+        oneTapSyncSummary: summary,
+      };
+
+      onUpdatePhone((prev) => ({
+        ...finalPhone,
+        // Bảo toàn 100% kho nhạc đã upload + ảnh bìa avatar nhỏ riêng & tin tức mới nhất
+        musicReleases: prev.musicReleases ?? finalPhone.musicReleases,
+        newsArticles: prev.newsArticles ?? finalPhone.newsArticles,
+        wallpaper: prev.wallpaper ?? finalPhone.wallpaper,
+      }));
+
+      if (!selectedContactId && finalPhone.contacts[0]) {
+        setSelectedContactId(finalPhone.contacts[0].id);
+      }
+
+      notify(
+        `Đồng bộ 1 lượt xong: ${summary}${totalJunkCleaned > 0 ? ` · Đã lọc ${totalJunkCleaned} mục rác` : ''}.`,
+        'info',
+      );
+    } catch {
+      notify('Không thể hoàn tất đồng bộ 1 lượt. Vui lòng thử lại.', 'err');
+    } finally {
+      setOneTapSyncing(false);
+    }
+  }, [oneTapSyncing, phone, onUpdatePhone, selectedContactId, notify]);
+
+  const handleSyncSaveNpcs = () => {
+    const result = syncShowbizContactsFromCurrentSave(state, phone);
+    onUpdatePhone(() => result.nextPhone);
+    if (!selectedContactId && result.nextPhone.contacts[0]) {
+      setSelectedContactId(result.nextPhone.contacts[0].id);
+    }
+    const parts: string[] = [];
+    if (result.addedCount > 0) {
+      parts.push(`thêm ${result.addedCount} NPC từ save hiện tại`);
+    }
+    if (result.removedJunkCount > 0) {
+      parts.push(`đã dọn ${result.removedJunkCount} mục rác/trùng`);
+    }
+    notify(
+      parts.length
+        ? `Đồng bộ danh bạ xong: ${parts.join(', ')} (tổng ${result.nextPhone.contacts.length} liên hệ).`
+        : `Danh bạ đã khớp với save hiện tại (${result.nextPhone.contacts.length} liên hệ).`,
+      'info',
+    );
+  };
+
+  const handleCleanJunkContacts = () => {
+    const countsById: Record<string, number> = {};
+    for (const [id, msgs] of Object.entries(phone.dmThreads || {})) {
+      if (Array.isArray(msgs) && msgs.length > 0) {
+        countsById[id] = msgs.length;
+      }
+    }
+    const cleanedContacts = cleanJunkShowbizContacts(
+      phone.contacts,
+      mcProfile.realName,
+      {
+        threadCountById: countsById,
+        extraWorkTitleKeys,
+      },
+    );
+    const cleanedPosts = cleanJunkShowbizPosts(phone.posts, {
+      protectedMainKeys,
+      extraWorkTitleKeys,
+    });
+    const totalRemoved =
+      cleanedContacts.removedCount +
+      cleanedPosts.removedPostsCount +
+      cleanedPosts.removedCommentsCount;
+    if (totalRemoved === 0) {
+      notify(
+        'Danh bạ & bảng tin Insta hiện sạch, không phát hiện tên rác hay nhân vật hư cấu.',
+        'info',
+      );
+      return;
+    }
+    onUpdatePhone((prev) => {
+      const remapped =
+        cleanedContacts.removedCount > 0
+          ? remapShowbizPhoneContactIds(
+              prev,
+              cleanedContacts.contacts,
+              cleanedContacts.mergedIdMap,
+            )
+          : prev;
+      return {
+        ...remapped,
+        posts: cleanedPosts.posts,
+      };
+    });
+    if (selectedContactId && cleanedContacts.mergedIdMap[selectedContactId]) {
+      setSelectedContactId(cleanedContacts.mergedIdMap[selectedContactId]);
+    }
+    const details: string[] = [];
+    if (cleanedContacts.removedCount > 0) {
+      details.push(`${cleanedContacts.removedCount} liên hệ rác`);
+    }
+    if (cleanedPosts.removedPostsCount > 0) {
+      details.push(`${cleanedPosts.removedPostsCount} bài đăng Insta rác`);
+    }
+    if (cleanedPosts.removedCommentsCount > 0) {
+      details.push(`${cleanedPosts.removedCommentsCount} bình luận rác`);
+    }
+    notify(`Đã dọn sạch ${details.join(', ')}.`, 'info');
+  };
+
+  const handleToggleAutoSaveMemory = () => {
+    const nextVal = !autoSaveMemoryEnabled;
+    onUpdatePhone((prev) => ({
+      ...prev,
+      autoSaveNpcMemory: nextVal,
+    }));
+    notify(
+      nextVal
+        ? 'Đã bật tự động lưu trí nhớ NPC từ DM & Chat nhóm.'
+        : 'Đã tắt tự động lưu trí nhớ NPC (bạn vẫn có thể bấm nút "Lưu trí nhớ" thủ công).',
+      'info',
+    );
+  };
+
+  // --- Handlers: Dedicated AI Config ---
+  const handleSaveAiConfig = () => {
+    const nextCfg: ShowbizPhoneApiConfig = {
+      ...(cfgUrl.trim() ? { proxyUrl: cfgUrl.trim() } : {}),
+      ...(cfgKey.trim() ? { proxyKey: cfgKey.trim() } : {}),
+      ...(cfgModel.trim() ? { model: cfgModel.trim() } : {}),
+      ...(cfgProtocol ? { apiProtocol: cfgProtocol } : {}),
+      useServerProxy: cfgUseProxy,
+    };
+    onUpdatePhoneAiConfig(nextCfg);
+    setTestResult(null);
+    notify(
+      'Đã lưu cấu hình AI riêng cho Điện thoại Showbiz (không ảnh hưởng màn Truyện chính).',
+      'info',
+    );
+  };
+
+  const handleResetAiConfig = () => {
+    setCfgUrl('');
+    setCfgKey('');
+    setCfgModel('');
+    setCfgProtocol('');
+    setCfgUseProxy(
+      typeof state.config.useServerProxy === 'boolean'
+        ? state.config.useServerProxy
+        : true,
+    );
+    onUpdatePhoneAiConfig({});
+    setTestResult(null);
+    notify('Đã đưa Điện thoại Showbiz về dùng cấu hình AI chung.', 'info');
+  };
+
+  const handleTestAiConnection = async () => {
+    setTestingConn(true);
+    setTestResult(null);
+    try {
+      const previewState: ArkState = {
+        ...state,
+        config: {
+          ...state.config,
+          showbizPhoneConfig: {
+            ...(cfgUrl.trim() ? { proxyUrl: cfgUrl.trim() } : {}),
+            ...(cfgKey.trim() ? { proxyKey: cfgKey.trim() } : {}),
+            ...(cfgModel.trim() ? { model: cfgModel.trim() } : {}),
+            ...(cfgProtocol ? { apiProtocol: cfgProtocol } : {}),
+            useServerProxy: cfgUseProxy,
+          },
+        },
+      };
+      const res = await testShowbizPhoneAiConnection(previewState);
+      setTestResult({ ok: res.ok, message: res.message });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  // --- Handlers: Contacts & DM ---
+  const handleAddManualContact = () => {
+    const name = newContactName.trim();
+    if (!name) {
+      notify('Vui lòng nhập tên liên hệ.', 'err');
+      return;
+    }
+    if (
+      isJunkShowbizContactName(name, new Set(), mcProfile.realName, undefined) ||
+      (mcProfile.hasCustomSocialIdentity &&
+        normalizeCharacterKey(name) === normalizeCharacterKey(mcProfile.name))
+    ) {
+      notify(
+        `"${name}" không phải tên nhân vật hợp lệ hoặc trùng nhân vật Main đang cầm máy.`,
+        'err',
+      );
+      return;
+    }
+    const now = Date.now();
+    const roleClean = newContactRole.trim();
+    const matchedPortrait = (state.portraitBank?.portraits || []).find(
+      (p) => normalizeCharacterKey(p.name) === normalizeCharacterKey(name),
+    );
+    const verified = resolveShowbizBluecheck({
+      name,
+      role: roleClean,
+      inPortraitBank: Boolean(matchedPortrait),
+      portrait: matchedPortrait,
+    });
+    const baselineFollowers = resolveBaselineFollowersForContact({
+      name,
+      role: roleClean,
+      verified,
+      inPortraitBank: Boolean(matchedPortrait),
+    });
+    const newItem: ShowbizPhoneContact = {
+      id: `sb_manual_${now}`,
+      name,
+      handle: makeShowbizHandle(name, cleanContacts.length + 1),
+      role: roleClean,
+      relation: newContactRelation.trim(),
+      source: 'manual',
+      verified,
+      ...(typeof baselineFollowers === 'number'
+        ? { followers: baselineFollowers }
+        : {}),
+      addedAt: now,
+    };
+    onUpdatePhone((prev) => ({
+      ...prev,
+      contacts: [newItem, ...prev.contacts],
+    }));
+    setSelectedContactId(newItem.id);
+    setNewContactName('');
+    setNewContactRole('');
+    setNewContactRelation('');
+    setAddContactOpen(false);
+    notify(`Đã thêm "${name}" vào danh bạ save hiện tại.`, 'info');
+  };
+
+  const handleDeleteContact = (contact: ShowbizPhoneContact) => {
+    onUpdatePhone((prev) => {
+      const nextContacts = prev.contacts.filter((c) => c.id !== contact.id);
+      const nextDm = { ...prev.dmThreads };
+      delete nextDm[contact.id];
+      const nextGroups = prev.groups.map((g) => ({
+        ...g,
+        memberIds: g.memberIds.filter((id) => id !== contact.id),
+      }));
+      return {
+        ...prev,
+        contacts: nextContacts,
+        dmThreads: nextDm,
+        groups: nextGroups,
+      };
+    });
+    if (selectedContactId === contact.id) {
+      setSelectedContactId('');
+      setMobileDmThreadOpen(false);
+    }
+    notify(`Đã xóa "${contact.name}" khỏi danh bạ.`, 'info');
+  };
+
+  const handleSendDm = async () => {
+    const text = dmDraft.trim();
+    if (!text || !selectedContact || dmSending) return;
+    if (!runtime.isReady) {
+      notify(
+        'Chưa có Proxy Endpoint để gửi tin. Mở "Cài đặt AI" ở trên hoặc tab Cấu hình để nhập.',
+        'err',
+      );
+      return;
+    }
+
+    const activeContact = selectedContact;
+    const now = Date.now();
+    const mcMsg: ShowbizPhoneMessage = {
+      id: `dm_mc_${now}`,
+      senderId: 'mc',
+      senderName: mcProfile.name,
+      text,
+      createdAt: now,
+      isMc: true,
+    };
+    const nextHistory = [...selectedDmMessages, mcMsg];
+    setDmDraft('');
+    onUpdatePhone((prev) => ({
+      ...prev,
+      dmThreads: {
+        ...prev.dmThreads,
+        [activeContact.id]: [
+          ...(prev.dmThreads[activeContact.id] || []),
+          mcMsg,
+        ].slice(-120),
+      },
+      contacts: prev.contacts.map((c) =>
+        c.id === activeContact.id
+          ? { ...c, lastActiveAt: now, unreadCount: undefined }
+          : c,
+      ),
+    }));
+
+    setDmSending(true);
+    try {
+      const res = await sendShowbizDmWithAi(
+        state,
+        activeContact,
+        nextHistory,
+        text,
+      );
+      if (!res.ok || !res.reply) {
+        notify(res.error || 'Không nhận được phản hồi DM.', 'err');
+        return;
+      }
+      const replyTs = Date.now();
+      const replyMode = res.replyMode || 'normal';
+      const isNoReplyNotice = replyMode === 'no_reply';
+      const npcMsg: ShowbizPhoneMessage = {
+        id: isNoReplyNotice ? `dm_sys_${replyTs}` : `dm_npc_${replyTs}`,
+        senderId: isNoReplyNotice ? 'system' : activeContact.id,
+        senderName: isNoReplyNotice
+          ? 'Hệ thống'
+          : replyMode === 'proxy_reply' && res.proxySenderName
+            ? res.proxySenderName
+            : activeContact.name,
+        text: res.reply,
+        createdAt: replyTs,
+        isMc: false,
+        ...(isNoReplyNotice ? { isSystemNotice: true } : {}),
+        ...(replyMode !== 'normal' ? { deliveryMode: replyMode } : {}),
+        ...(res.deliveryNote ? { deliveryNote: res.deliveryNote } : {}),
+        ...(res.proxySenderName ? { proxySenderName: res.proxySenderName } : {}),
+      };
+      const fullThreadAfterReply = [...nextHistory, npcMsg].slice(-120);
+      onUpdatePhone((prev) => ({
+        ...prev,
+        dmThreads: {
+          ...prev.dmThreads,
+          [activeContact.id]: [
+            ...(prev.dmThreads[activeContact.id] || []),
+            npcMsg,
+          ].slice(-120),
+        },
+        contacts: prev.contacts.map((c) =>
+          c.id === activeContact.id ? { ...c, lastActiveAt: replyTs } : c,
+        ),
+      }));
+
+      if (
+        autoSaveMemoryEnabled &&
+        shouldAutoSaveShowbizMemory(
+          fullThreadAfterReply,
+          activeContact.lastMemorySavedAt,
+        )
+      ) {
+        void handleSaveDmMemory(activeContact, fullThreadAfterReply, true);
+      }
+    } finally {
+      setDmSending(false);
+    }
+  };
+
+  // --- Handlers: Groups ---
+  const handleCreateGroup = () => {
+    const name = newGroupName.trim();
+    if (!name) {
+      notify('Vui lòng nhập tên nhóm chat.', 'err');
+      return;
+    }
+    if (!newGroupMemberIds.length) {
+      notify('Hãy chọn ít nhất 1 thành viên NPC trong danh bạ.', 'err');
+      return;
+    }
+    const now = Date.now();
+    const grp: ShowbizPhoneGroup = {
+      id: `sb_grp_${now}`,
+      name,
+      topic: newGroupTopic.trim(),
+      memberIds: newGroupMemberIds,
+      messages: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    onUpdatePhone((prev) => ({
+      ...prev,
+      groups: [grp, ...prev.groups],
+    }));
+    setSelectedGroupId(grp.id);
+    setMobileGroupOpen(true);
+    setCreateGroupOpen(false);
+    setNewGroupName('');
+    setNewGroupTopic('');
+    setNewGroupMemberIds([]);
+    notify(`Đã tạo nhóm "${name}".`, 'info');
+  };
+
+  const handleDeleteGroup = (group: ShowbizPhoneGroup) => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      groups: prev.groups.filter((g) => g.id !== group.id),
+    }));
+    if (selectedGroupId === group.id) {
+      setSelectedGroupId('');
+      setMobileGroupOpen(false);
+    }
+    notify(`Đã xóa nhóm "${group.name}".`, 'info');
+  };
+
+  const handleSendGroupMessage = async (spontaneous = false) => {
+    if (!selectedGroup || groupSending) return;
+    if (!runtime.isReady) {
+      notify(
+        'Chưa có Proxy Endpoint để chat nhóm. Hãy cấu hình trong "Cài đặt AI".',
+        'err',
+      );
+      return;
+    }
+    const activeGroup = selectedGroup;
+    const directMembers = activeGroup.memberIds
+      .map((id) => contactById.get(id))
+      .filter((c): c is ShowbizPhoneContact => Boolean(c));
+    // Nếu nhóm gia đình/bạn bè đến từ tin nhắn chủ động chưa gắn đủ contactId, tự dựng thành viên từ người đã nhắn trong nhóm
+    const syntheticMembers: ShowbizPhoneContact[] = [];
+    if (!directMembers.length) {
+      const seenNames = new Set<string>();
+      for (const m of activeGroup.messages) {
+        if (m.isMc || !m.senderName?.trim()) continue;
+        const k = normalizeCharacterKey(m.senderName);
+        if (!k || seenNames.has(k)) continue;
+        seenNames.add(k);
+        syntheticMembers.push({
+          id: m.senderId || `grp_syn_${k}`,
+          name: m.senderName.trim(),
+          handle: makeShowbizHandle(m.senderName, syntheticMembers.length + 1),
+          role:
+            activeGroup.groupCategory === 'family'
+              ? 'Thành viên gia đình'
+              : 'Bạn bè trong nhóm',
+          source: 'manual',
+          addedAt: activeGroup.createdAt || Date.now(),
+        });
+      }
+    }
+    const members = directMembers.length ? directMembers : syntheticMembers;
+    if (!members.length) {
+      notify('Nhóm hiện không còn thành viên NPC hợp lệ.', 'err');
+      return;
+    }
+
+    const userText = spontaneous ? '' : groupDraft.trim();
+    if (!spontaneous && !userText) return;
+
+    const now = Date.now();
+    let updatedGroupForAi = activeGroup;
+    if (!spontaneous && userText) {
+      const mcMsg: ShowbizPhoneMessage = {
+        id: `grp_mc_${now}`,
+        senderId: 'mc',
+        senderName: mcProfile.name,
+        text: userText,
+        createdAt: now,
+        isMc: true,
+      };
+      setGroupDraft('');
+      updatedGroupForAi = {
+        ...activeGroup,
+        messages: [...activeGroup.messages, mcMsg].slice(-140),
+        updatedAt: now,
+        unreadCount: undefined,
+      };
+      onUpdatePhone((prev) => ({
+        ...prev,
+        groups: prev.groups.map((g) =>
+          g.id === activeGroup.id
+            ? {
+                ...g,
+                messages: [...g.messages, mcMsg].slice(-140),
+                updatedAt: now,
+                unreadCount: undefined,
+              }
+            : g,
+        ),
+      }));
+    }
+
+    setGroupSending(true);
+    try {
+      const res = await sendShowbizGroupMessageWithAi(
+        state,
+        updatedGroupForAi,
+        members,
+        userText || undefined,
+      );
+      if (!res.ok || !res.replies?.length) {
+        notify(res.error || 'Không nhận được phản hồi nhóm.', 'err');
+        return;
+      }
+      const baseTs = Date.now();
+      const npcMsgs: ShowbizPhoneMessage[] = res.replies.map((r, idx) => ({
+        id: `grp_npc_${baseTs}_${idx}`,
+        senderId: r.contactId,
+        senderName: r.senderName,
+        text: r.text,
+        createdAt: baseTs + idx * 500,
+        isMc: false,
+      }));
+      const fullGroupMessages = [
+        ...updatedGroupForAi.messages,
+        ...npcMsgs,
+      ].slice(-140);
+      onUpdatePhone((prev) => ({
+        ...prev,
+        groups: prev.groups.map((g) =>
+          g.id === activeGroup.id
+            ? {
+                ...g,
+                messages: [...g.messages, ...npcMsgs].slice(-140),
+                updatedAt: baseTs,
+              }
+            : g,
+        ),
+      }));
+
+      if (
+        autoSaveMemoryEnabled &&
+        shouldAutoSaveShowbizMemory(
+          fullGroupMessages,
+          activeGroup.lastMemorySavedAt,
+        )
+      ) {
+        void handleSaveGroupMemory(
+          activeGroup,
+          members,
+          fullGroupMessages,
+          true,
+        );
+      }
+    } finally {
+      setGroupSending(false);
+    }
+  };
+
+  // --- Handlers: Social Feed (MXH) ---
+  const handlePublishMcPost = async () => {
+    const content = postDraft.trim();
+    const imageData = postImageDraft.trim();
+    if ((!content && !imageData) || socialBusy) return;
+    const now = Date.now();
+    const hashtags = postHashtags
+      .split(/[\s,]+/)
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .map((h) => (h.startsWith('#') ? h : `#${h}`))
+      .slice(0, 6);
+
+    const newPost: ShowbizPhonePost = {
+      id: `sb_post_mc_${now}`,
+      authorId: 'mc',
+      authorName: mcProfile.name,
+      authorHandle: mcProfile.handle,
+      authorRole: mcProfile.role,
+      authorType: 'user',
+      verified: true,
+      authorAvatarData: mcProfile.avatarData,
+      isMc: true,
+      content,
+      ...(imageData ? { imageData, imageUpdatedAt: now } : {}),
+      ...(postImageCaptionDraft.trim()
+        ? { imageCaption: postImageCaptionDraft.trim() }
+        : {}),
+      locationTag: postLocation.trim(),
+      hashtags,
+      likes: 1,
+      shares: 0,
+      likedByMc: true,
+      sharedByMc: false,
+      comments: [],
+      createdAt: now,
+    };
+
+    setPostDraft('');
+    setPostLocation('');
+    setPostHashtags('');
+    setPostImageDraft('');
+    setPostImageMeta('');
+    setPostImageCaptionDraft('');
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: [newPost, ...prev.posts].slice(0, 80),
+    }));
+
+    if (!runtime.isReady) return;
+    setReactingPostId(newPost.id);
+    try {
+      const res = await requestShowbizPostReactionsWithAi(
+        state,
+        newPost,
+        phone.contacts,
+        undefined,
+        { mode: 'initial', includeImage: Boolean(imageData) },
+      );
+      if (res.ok && (res.comments?.length || res.likeDelta || res.shareDelta)) {
+        onUpdatePhone((prev) => ({
+          ...prev,
+          posts: prev.posts.map((p) =>
+            p.id === newPost.id
+              ? {
+                  ...p,
+                  likes: p.likes + (res.likeDelta || 0),
+                  shares: (p.shares || 0) + (res.shareDelta || 0),
+                  comments: [...p.comments, ...(res.comments || [])],
+                }
+              : p,
+          ),
+        }));
+      }
+    } finally {
+      setReactingPostId(null);
+    }
+  };
+
+  const handleToggleHideDrama = () => {
+    const next = !hideDrama;
+    onUpdatePhone((prev) => ({
+      ...prev,
+      hideDrama: next,
+    }));
+    notify(
+      next
+        ? 'Đã bật Ẩn drama — bảng tin chỉ hiện tin cốt truyện, lịch trình & đời sống.'
+        : 'Đã hiện lại toàn bộ bảng tin bao gồm drama & tin đồn showbiz.',
+      'info',
+    );
+  };
+
+  const handleRefreshNpcFeed = async () => {
+    if (socialBusy) return;
+    if (!runtime.isReady) {
+      notify(
+        'Chưa có Proxy Endpoint để tạo bài đăng MXH. Mở "Cài đặt AI" để cấu hình.',
+        'err',
+      );
+      return;
+    }
+    let activeContacts = phone.contacts;
+    if (!activeContacts.length) {
+      const synced = syncShowbizContactsFromCurrentSave(state, phone);
+      if (synced.nextPhone.contacts.length) {
+        onUpdatePhone(() => synced.nextPhone);
+        activeContacts = synced.nextPhone.contacts;
+      }
+    }
+    setSocialBusy(true);
+    try {
+      const res = await generateShowbizNpcPostsWithAi(
+        state,
+        activeContacts,
+        phone.posts,
+        { hideDrama },
+      );
+      if (!res.ok || !res.posts?.length) {
+        notify(res.error || 'Không thể tải bảng tin MXH mới.', 'err');
+        return;
+      }
+      onUpdatePhone((prev) => {
+        const withNewPosts: ShowbizPhoneState = {
+          ...prev,
+          posts: [...res.posts!, ...prev.posts].slice(0, 80),
+        };
+        return reconcileShowbizPhoneReputation(state, withNewPosts).nextPhone;
+      });
+      notify(
+        hideDrama
+          ? `Đã cập nhật ${res.posts.length} bài tin cốt truyện & đời sống (đang ẩn drama).`
+          : `Đã cập nhật ${res.posts.length} bài đăng mới trên bảng tin MXH.`,
+        'info',
+      );
+    } finally {
+      setSocialBusy(false);
+    }
+  };
+
+  const handleToggleLike = (postId: string) => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) => {
+        if (p.id !== postId) return p;
+        const nextLiked = !p.likedByMc;
+        return {
+          ...p,
+          likedByMc: nextLiked,
+          likes: Math.max(0, p.likes + (nextLiked ? 1 : -1)),
+        };
+      }),
+    }));
+  };
+
+  const handleToggleShare = (postId: string) => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) => {
+        if (p.id !== postId) return p;
+        const nextShared = !p.sharedByMc;
+        return {
+          ...p,
+          sharedByMc: nextShared,
+          shares: Math.max(0, (p.shares || 0) + (nextShared ? 1 : -1)),
+        };
+      }),
+    }));
+  };
+
+  const handleShareContactToSocial = (
+    contact: ShowbizPhoneContact,
+    displayHandle: string,
+    mode: 'music_pr' | 'profile_pr' | 'engage_boost',
+  ) => {
+    const cleanTag = contact.name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .replace(/[^a-zA-Z0-9]+/g, '')
+      .slice(0, 22);
+    const roleLower = `${contact.role || ''} ${contact.bio || ''}`.toLowerCase();
+    const isMusicRole =
+      /(?:ca\s*s[ĩi]|idol|rapper|nh[ạa]c|producer|singer|vocal|album|mv|nh[óo]m\s*nh[ạa]c|girl\s*group|boy\s*group)/i.test(
+        roleLower,
+      );
+    const isActorRole =
+      /(?:di[ễe]n\s*vi[êe]n|phim|[đd][ạa]o\s*di[ễe]n|actor|actress|drama)/i.test(
+        roleLower,
+      );
+    const isFashionRole =
+      /(?:ng[ưư][ờo]i\s*m[ẫa]u|model|th[ờo]i\s*trang|fashion|stylist|nh[ãa]n\s*h[àa]ng)/i.test(
+        roleLower,
+      );
+
+    let draftText = '';
+    let hashtagsText = '';
+
+    if (mode === 'music_pr') {
+      if (isActorRole && !isMusicRole) {
+        draftText = `Mọi người nhớ ghé ủng hộ dự án mới của ${contact.name} (${displayHandle}) nhé! Tạo hình với diễn xuất đợt này cuốn thật sự, vào tương tác đẩy nhiệt giúp ${contact.name} nào.`;
+        hashtagsText = `${cleanTag ? `#${cleanTag} ` : ''}#DuAnMoi #Showbiz`;
+      } else if (isFashionRole && !isMusicRole) {
+        draftText = `Vừa lướt bộ ảnh & dự án mới của ${contact.name} (${displayHandle}) mà phải share liền cho cả nhà xem. Thần thái đỉnh quá, ai chưa follow thì ghé trang ${displayHandle} nhé!`;
+        hashtagsText = `${cleanTag ? `#${cleanTag} ` : ''}#Fashion #Showbiz`;
+      } else {
+        draftText = `Bật đi bật lại bài mới của ${contact.name} (${displayHandle}) từ nãy tới giờ luôn 🎧 Mọi người qua nghe ủng hộ và thả tương tác đẩy nhiệt cho sản phẩm mới của ${contact.name} nhé!`;
+        hashtagsText = `${cleanTag ? `#${cleanTag} ` : ''}#NhacMoi #StreamNow #Showbiz`;
+      }
+    } else if (mode === 'profile_pr') {
+      draftText = `Góc giới thiệu tài khoản chất lượng cho mọi người: ${contact.name} (${displayHandle})${contact.role ? ` — ${contact.role}` : ''}. Ai hay hóng lịch trình & sản phẩm mới thì nhớ bấm theo dõi ${displayHandle} ngay nhé!`;
+      hashtagsText = `${cleanTag ? `#${cleanTag} ` : ''}#Recommend #Showbiz`;
+    } else {
+      draftText = `Tag nhẹ ${displayHandle} lên sóng kéo tương tác hôm nay ✨ Mọi người có câu hỏi hay muốn thấy ${mcProfile.name} x ${contact.name} kết hợp dự án gì tiếp theo thì comment bên dưới nha!`;
+      hashtagsText = `${cleanTag ? `#${cleanTag} ` : ''}#Collab #TuongTac`;
+    }
+
+    setPostDraft(draftText);
+    setPostHashtags(hashtagsText);
+    setSharingContactId(null);
+    setActiveTab('social');
+    setMobileDmThreadOpen(false);
+    notify(
+      `Đã soạn bài chia sẻ ${contact.name} (${displayHandle}) trên Bảng tin MXH — chỉnh thêm hoặc bấm "Đăng bài" ngay để kích tương tác!`,
+      'info',
+    );
+    window.setTimeout(() => {
+      postComposerRef.current?.focus();
+      postComposerRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 60);
+  };
+
+  const handleRemoveImageFromPost = (postId: string) => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) =>
+        p.id === postId
+          ? {
+              ...p,
+              imageData: undefined,
+              imageCaption: undefined,
+              imageUpdatedAt: undefined,
+            }
+          : p,
+      ),
+    }));
+    notify('Đã gỡ ảnh khỏi bài đăng (nội dung gốc được giữ nguyên).', 'info');
+  };
+
+  const handleSubmitComment = async (post: ShowbizPhonePost) => {
+    const text = (commentDrafts[post.id] || '').trim();
+    if (!text || reactingPostId) return;
+    const now = Date.now();
+    const mcComment = {
+      id: `sb_cm_mc_${now}`,
+      authorId: 'mc',
+      authorName: mcProfile.name,
+      authorHandle: mcProfile.handle,
+      authorGroup: 'mc' as const,
+      authorBadge: 'Main',
+      text,
+      likes: 1,
+      createdAt: now,
+      isMc: true,
+    };
+    setCommentDrafts((prev) => ({ ...prev, [post.id]: '' }));
+    const updatedPost: ShowbizPhonePost = {
+      ...post,
+      comments: [...post.comments, mcComment],
+    };
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) =>
+        p.id === post.id ? { ...p, comments: [...p.comments, mcComment] } : p,
+      ),
+    }));
+
+    if (!runtime.isReady) return;
+    setReactingPostId(post.id);
+    try {
+      const res = await requestShowbizPostReactionsWithAi(
+        state,
+        updatedPost,
+        phone.contacts,
+        text,
+        { mode: 'comment_reply', includeImage: Boolean(updatedPost.imageData) },
+      );
+      if (res.ok && res.comments?.length) {
+        onUpdatePhone((prev) => ({
+          ...prev,
+          posts: prev.posts.map((p) =>
+            p.id === post.id
+              ? {
+                  ...p,
+                  likes: p.likes + (res.likeDelta || 0),
+                  shares: (p.shares || 0) + (res.shareDelta || 0),
+                  comments: [...p.comments, ...res.comments!],
+                }
+              : p,
+          ),
+        }));
+      }
+    } finally {
+      setReactingPostId(null);
+    }
+  };
+
+  const handleRefreshPostInteractions = async (post: ShowbizPhonePost) => {
+    if (reactingPostId) return;
+    if (!runtime.isReady) {
+      notify(
+        'Chưa có Proxy Endpoint để làm mới tương tác. Mở "Cài đặt AI" để cấu hình.',
+        'err',
+      );
+      return;
+    }
+    setReactingPostId(post.id);
+    try {
+      const res = await requestShowbizPostReactionsWithAi(
+        state,
+        post,
+        phone.contacts,
+        undefined,
+        {
+          mode: 'refresh_interactions',
+          includeImage: Boolean(post.imageData),
+        },
+      );
+      if (!res.ok) {
+        notify(res.error || 'Không thể làm mới tương tác bài viết.', 'err');
+        return;
+      }
+      const refreshedAt = Date.now();
+      onUpdatePhone((prev) => ({
+        ...prev,
+        posts: prev.posts.map((p) => {
+          if (p.id !== post.id) return p;
+          const keptMcComments = (p.comments || []).filter((c) => c.isMc);
+          const nextComments = res.replaceNpcComments
+            ? [...(res.comments || []), ...keptMcComments]
+            : [...p.comments, ...(res.comments || [])];
+          return {
+            ...p,
+            // Bảo toàn tuyệt đối imageData & nội dung gốc của bài đăng
+            likes: p.likes + (res.likeDelta || 0),
+            shares: (p.shares || 0) + (res.shareDelta || 0),
+            comments: nextComments,
+            lastRefreshedAt: refreshedAt,
+          };
+        }),
+      }));
+      notify(
+        post.imageData
+          ? `Đã làm mới tương tác theo nội dung + bức ảnh (+${res.likeDelta || 0} like, +${res.shareDelta || 0} share, ${res.comments?.length || 0} bình luận đa nguồn).`
+          : `Đã làm mới tương tác (+${res.likeDelta || 0} like, +${res.shareDelta || 0} share, ${res.comments?.length || 0} bình luận).`,
+        'info',
+      );
+    } finally {
+      setReactingPostId(null);
+    }
+  };
+
+  const handleToggleIdentityEditor = () => {
+    setIdentityEditorOpen((open) => {
+      const next = !open;
+      if (next) {
+        setSocialNameDraft(mcProfile.customDisplayName || mcProfile.name);
+        setSocialHandleDraft(mcProfile.customHandle || mcProfile.handle);
+        setHandleManuallyEdited(Boolean(mcProfile.customHandle));
+      }
+      return next;
+    });
+  };
+
+  const handleSaveSocialIdentity = () => {
+    const cleanName = sanitizeShowbizDisplayName(socialNameDraft);
+    const rawCleanHandle = sanitizeShowbizCustomHandle(socialHandleDraft);
+
+    if (!cleanName && !rawCleanHandle) {
+      onUpdatePhone((prev) => ({
+        ...prev,
+        customDisplayName: undefined,
+        customHandle: undefined,
+      }));
+      setIdentityEditorOpen(false);
+      notify(
+        `Đã đặt lại tài khoản Điện thoại Showbiz về mặc định: ${mcProfile.realName} (${mcProfile.defaultHandle}).`,
+        'info',
+      );
+      return;
+    }
+
+    const nextDisplayName = cleanName || mcProfile.realName;
+    const derivedHandle =
+      rawCleanHandle ||
+      sanitizeShowbizCustomHandle(makeShowbizHandle(nextDisplayName, 0)) ||
+      mcProfile.defaultHandle;
+
+    const sameAsDefault =
+      nextDisplayName === mcProfile.realName &&
+      derivedHandle === mcProfile.defaultHandle;
+
+    onUpdatePhone((prev) => ({
+      ...prev,
+      customDisplayName: sameAsDefault ? undefined : nextDisplayName,
+      customHandle: sameAsDefault ? undefined : derivedHandle,
+    }));
+    setSocialNameDraft(nextDisplayName);
+    setSocialHandleDraft(derivedHandle);
+    setIdentityEditorOpen(false);
+    notify(
+      sameAsDefault
+        ? `Đã dùng lại tên mặc định của save: ${mcProfile.realName} (${mcProfile.defaultHandle}).`
+        : `Đã cập nhật tài khoản MXH: ${nextDisplayName} (${derivedHandle}). Thẻ Main "${mcProfile.realName}" trong truyện vẫn giữ nguyên.`,
+      'info',
+    );
+  };
+
+  const handleResetSocialIdentity = () => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      customDisplayName: undefined,
+      customHandle: undefined,
+    }));
+    setSocialNameDraft(mcProfile.realName);
+    setSocialHandleDraft(mcProfile.defaultHandle);
+    setHandleManuallyEdited(false);
+    setIdentityEditorOpen(false);
+    notify(
+      `Đã đặt lại về mặc định theo save: ${mcProfile.realName} (${mcProfile.defaultHandle}).`,
+      'info',
+    );
+  };
+
+  const handleBridgePostToStory = (post: ShowbizPhonePost) => {
+    const prompt = formatShowbizPostForStoryBridge(post, mcProfile.name, {
+      handle: mcProfile.handle,
+      realName: mcProfile.realName,
+    });
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: prev.posts.map((p) =>
+        p.id === post.id ? { ...p, bridgedToStoryAt: Date.now() } : p,
+      ),
+    }));
+    onBridgeToStory(prompt);
+  };
+
+  const markContactRead = (contactId: string) => {
+    const target = phone.contacts.find((c) => c.id === contactId);
+    if (!target || !target.unreadCount) return;
+    onUpdatePhone((prev) => ({
+      ...prev,
+      contacts: prev.contacts.map((c) =>
+        c.id === contactId ? { ...c, unreadCount: undefined } : c,
+      ),
+    }));
+  };
+
+  const markGroupRead = (groupId: string) => {
+    const target = phone.groups.find((g) => g.id === groupId);
+    if (!target || !target.unreadCount) return;
+    onUpdatePhone((prev) => ({
+      ...prev,
+      groups: prev.groups.map((g) =>
+        g.id === groupId ? { ...g, unreadCount: undefined } : g,
+      ),
+    }));
+  };
+
+  const handleMarkAllIncomingRead = () => {
+    if (unreadSummary.total <= 0) return;
+    onUpdatePhone((prev) => ({
+      ...prev,
+      contacts: prev.contacts.map((c) =>
+        c.unreadCount ? { ...c, unreadCount: undefined } : c,
+      ),
+      groups: prev.groups.map((g) =>
+        g.unreadCount ? { ...g, unreadCount: undefined } : g,
+      ),
+    }));
+    notify('Đã đánh dấu đã đọc toàn bộ tin nhắn đến.', 'info');
+  };
+
+  const handleCheckIncomingMessages = async (
+    focusOverride?: ShowbizIncomingFocus,
+  ) => {
+    if (incomingLoading) return;
+    if (!runtime.isReady) {
+      notify(
+        'Chưa có Proxy Endpoint để nhận tin nhắn đến. Mở "Cài đặt AI" để cấu hình.',
+        'err',
+      );
+      return;
+    }
+    const activeFocus = focusOverride || incomingFocus;
+    setIncomingLoading(true);
+    try {
+      const batch = await generateShowbizIncomingMessagesWithAi(state, phone, {
+        focus: activeFocus,
+      });
+      if (!batch.ok) {
+        notify(
+          batch.error || 'Chưa nhận được tin nhắn mới từ AI lúc này.',
+          'err',
+        );
+        return;
+      }
+
+      let appliedDm = 0;
+      let appliedGroup = 0;
+      onUpdatePhone((prev) => {
+        const applied = applyShowbizIncomingBatchToPhone(state, prev, batch);
+        appliedDm = applied.addedDmCount;
+        appliedGroup = applied.addedGroupMsgCount;
+        return applied.nextPhone;
+      });
+
+      const parts: string[] = [];
+      if (appliedDm > 0) parts.push(`${appliedDm} tin DM`);
+      if (appliedGroup > 0) parts.push(`${appliedGroup} tin nhóm`);
+      notify(
+        parts.length
+          ? `Đã nhận ${parts.join(' và ')} mới gửi tới ${mcProfile.name} (${mcProfile.handle}).`
+          : 'Không có tin nhắn mới phát sinh trong đợt kiểm tra này.',
+        'info',
+      );
+    } finally {
+      setIncomingLoading(false);
+    }
+  };
+
+  const handleOpenUnreadItem = (item: {
+    targetType: 'dm' | 'group';
+    targetId: string;
+  }) => {
+    if (item.targetType === 'dm') {
+      setActiveTab('dm');
+      setDmFilterTab('all');
+      setDmTimeFilter('all');
+      setDmSearchQuery('');
+      setSelectedContactId(item.targetId);
+      setMobileDmThreadOpen(true);
+      setShowContactMemories(false);
+      markContactRead(item.targetId);
+    } else {
+      setActiveTab('groups');
+      setSelectedGroupId(item.targetId);
+      setMobileGroupOpen(true);
+      markGroupRead(item.targetId);
+    }
+  };
+
+  const handleDeletePost = (postId: string) => {
+    onUpdatePhone((prev) => ({
+      ...prev,
+      posts: prev.posts.filter((p) => p.id !== postId),
+    }));
+  };
+
+  // Stable action bridge for memoized virtualized list rows (prevents re-rendering visible rows on unrelated state updates)
+  const listActionsRef = useRef({
+    markContactRead,
+    handleShareContactToSocial,
+    handleDeleteContact,
+    handleToggleDmMessageLike,
+    markGroupRead,
+    handleDeleteGroup,
+    handleToggleGroupMessageLike,
+    handleDeletePost,
+    handleRemoveImageFromPost,
+    handlePasteFromClipboardApi,
+    handleAttachImageToExistingPost,
+    notify,
+    handleToggleLike,
+    handleToggleShare,
+    handleRefreshPostInteractions,
+    handleBridgePostToStory,
+    handleSubmitComment,
+  });
+  listActionsRef.current = {
+    markContactRead,
+    handleShareContactToSocial,
+    handleDeleteContact,
+    handleToggleDmMessageLike,
+    markGroupRead,
+    handleDeleteGroup,
+    handleToggleGroupMessageLike,
+    handleDeletePost,
+    handleRemoveImageFromPost,
+    handlePasteFromClipboardApi,
+    handleAttachImageToExistingPost,
+    notify,
+    handleToggleLike,
+    handleToggleShare,
+    handleRefreshPostInteractions,
+    handleBridgePostToStory,
+    handleSubmitComment,
+  };
+
+  const stableToggleDmSection = useCallback((group: 'known' | 'stranger') => {
+    setDmSectionOpen((prev) => ({
+      ...prev,
+      [group]: !prev[group],
+    }));
+  }, []);
+
+  const stableOpenContactDm = useCallback((contactId: string) => {
+    setSelectedContactId(contactId);
+    setMobileDmThreadOpen(true);
+    setShowContactMemories(false);
+    listActionsRef.current.markContactRead(contactId);
+  }, []);
+
+  const stableToggleShareContact = useCallback((contactId: string) => {
+    setSharingContactId((prev) => (prev === contactId ? null : contactId));
+  }, []);
+
+  const stableCloseShareContact = useCallback(() => {
+    setSharingContactId(null);
+  }, []);
+
+  const stableShareContactToSocial = useCallback(
+    (
+      contact: ShowbizPhoneContact,
+      displayHandle: string,
+      mode: ShareContactSocialMode,
+    ) => {
+      listActionsRef.current.handleShareContactToSocial(
+        contact,
+        displayHandle,
+        mode,
+      );
+    },
+    [],
+  );
+
+  const stableDeleteContact = useCallback((contact: ShowbizPhoneContact) => {
+    listActionsRef.current.handleDeleteContact(contact);
+  }, []);
+
+  const stableToggleDmLike = useCallback((contactId: string, msgId: string) => {
+    listActionsRef.current.handleToggleDmMessageLike(contactId, msgId);
+  }, []);
+
+  const stableToggleGroupMember = useCallback((contactId: string) => {
+    setNewGroupMemberIds((prev) =>
+      prev.includes(contactId)
+        ? prev.filter((id) => id !== contactId)
+        : [...prev, contactId],
+    );
+  }, []);
+
+  const stableOpenGroupRoom = useCallback((groupId: string) => {
+    setSelectedGroupId(groupId);
+    setMobileGroupOpen(true);
+    listActionsRef.current.markGroupRead(groupId);
+  }, []);
+
+  const stableDeleteGroup = useCallback((group: ShowbizPhoneGroup) => {
+    listActionsRef.current.handleDeleteGroup(group);
+  }, []);
+
+  const stableToggleGroupLike = useCallback((groupId: string, msgId: string) => {
+    listActionsRef.current.handleToggleGroupMessageLike(groupId, msgId);
+  }, []);
+
+  const stableDeletePost = useCallback((postId: string) => {
+    listActionsRef.current.handleDeletePost(postId);
+  }, []);
+
+  const stableOpenLightbox = useCallback((url: string) => {
+    setLightboxImageUrl(url);
+  }, []);
+
+  const stableTriggerPickPostImage = useCallback((postId: string) => {
+    pendingAttachPostIdRef.current = postId;
+    postFileInputRef.current?.click();
+  }, []);
+
+  const stableRemoveImageFromPost = useCallback((postId: string) => {
+    listActionsRef.current.handleRemoveImageFromPost(postId);
+  }, []);
+
+  const stableToggleAttachPanel = useCallback((postId: string) => {
+    setAttachPanelPostId((cur) => (cur === postId ? null : postId));
+  }, []);
+
+  const stableCloseAttachPanel = useCallback(() => {
+    setAttachPanelPostId(null);
+  }, []);
+
+  const stablePasteClipboardToPost = useCallback((postId: string) => {
+    void listActionsRef.current.handlePasteFromClipboardApi(postId);
+  }, []);
+
+  const stablePasteFileToPost = useCallback((postId: string, file: File) => {
+    void listActionsRef.current.handleAttachImageToExistingPost(postId, file);
+  }, []);
+
+  const stableNotifyError = useCallback((msg: string) => {
+    listActionsRef.current.notify(msg, 'err');
+  }, []);
+
+  const stableTogglePostLike = useCallback((postId: string) => {
+    listActionsRef.current.handleToggleLike(postId);
+  }, []);
+
+  const stableTogglePostShare = useCallback((postId: string) => {
+    listActionsRef.current.handleToggleShare(postId);
+  }, []);
+
+  const stableRefreshPostInteractions = useCallback((post: ShowbizPhonePost) => {
+    void listActionsRef.current.handleRefreshPostInteractions(post);
+  }, []);
+
+  const stableBridgePostToStory = useCallback((post: ShowbizPhonePost) => {
+    listActionsRef.current.handleBridgePostToStory(post);
+  }, []);
+
+  const stableChangeCommentDraft = useCallback(
+    (postId: string, value: string) => {
+      setCommentDrafts((prev) => ({
+        ...prev,
+        [postId]: value,
+      }));
+    },
+    [],
+  );
+
+  const stableSubmitPostComment = useCallback((post: ShowbizPhonePost) => {
+    void listActionsRef.current.handleSubmitComment(post);
+  }, []);
+
+  // Pre-compute online status map per contact so scrolling/typing never recalculates status
+  const contactOnlineStatusById = useMemo(() => {
+    const map = new Map<string, ContactOnlineStatus>();
+    for (const c of cleanContacts) {
+      const msgs = phone.dmThreads[c.id];
+      const lastMsg = msgs && msgs.length > 0 ? msgs[msgs.length - 1] : undefined;
+      map.set(
+        c.id,
+        resolveShowbizContactOnlineStatus(c, state, lastMsg?.createdAt),
+      );
+    }
+    return map;
+  }, [cleanContacts, phone.dmThreads, state]);
+
+  // Pre-compute memoized virtual rows for DM contacts list
+  const dmRowsLayout = useMemo(() => {
+    const isSearching =
+      Boolean(dmSearchQuery.trim()) || dmTimeFilter !== 'all';
+    const showKnownSection =
+      (dmFilterTab === 'all' || dmFilterTab === 'known') &&
+      categorizedDmContacts.known.length > 0;
+    const showStrangerSection =
+      (dmFilterTab === 'all' || dmFilterTab === 'stranger') &&
+      categorizedDmContacts.stranger.length > 0;
+
+    const isKnownOpen =
+      isSearching || dmFilterTab === 'known' || dmSectionOpen.known;
+    const isStrangerOpen =
+      isSearching ||
+      dmFilterTab === 'stranger' ||
+      !showKnownSection ||
+      dmSectionOpen.stranger;
+
+    const rows: DmVirtualRow[] = [];
+    if (showKnownSection) {
+      rows.push({
+        kind: 'header',
+        id: 'hdr_known',
+        group: 'known',
+        count: categorizedDmContacts.known.length,
+        open: isKnownOpen,
+      });
+      if (isKnownOpen) {
+        for (const c of categorizedDmContacts.known) {
+          rows.push({ kind: 'contact', id: c.id, contact: c });
+        }
+      }
+    }
+    if (showStrangerSection) {
+      rows.push({
+        kind: 'header',
+        id: 'hdr_stranger',
+        group: 'stranger',
+        count: categorizedDmContacts.stranger.length,
+        open: isStrangerOpen,
+      });
+      if (isStrangerOpen) {
+        for (const c of categorizedDmContacts.stranger) {
+          rows.push({ kind: 'contact', id: c.id, contact: c });
+        }
+      }
+    }
+
+    return {
+      hasVisibleSections: showKnownSection || showStrangerSection,
+      rows,
+    };
+  }, [
+    dmSearchQuery,
+    dmTimeFilter,
+    dmFilterTab,
+    categorizedDmContacts,
+    dmSectionOpen,
+  ]);
+
+  const selectedGroupMemberIdSet = useMemo(
+    () => new Set(newGroupMemberIds),
+    [newGroupMemberIds],
+  );
+
+  // Stable VirtualList key / height / render callbacks
+  const getDmRowKey = useCallback((row: DmVirtualRow) => row.id, []);
+  const estimateDmRowHeight = useCallback(
+    (row: DmVirtualRow) => (row.kind === 'header' ? 34 : 84),
+    [],
+  );
+
+  const selectedContactIdValue = selectedContact?.id;
+  const selectedContactNameValue = selectedContact?.name || '';
+  const selectedGroupIdValue = selectedGroup?.id;
+
+  const renderDmRow = useCallback(
+    (row: DmVirtualRow) => {
+      if (row.kind === 'header') {
+        return (
+          <ShowbizDmSectionHeaderRow
+            group={row.group}
+            count={row.count}
+            open={row.open}
+            onToggle={stableToggleDmSection}
+          />
+        );
+      }
+      const c = row.contact;
+      const msgs = phone.dmThreads[c.id];
+      const lastMsg = msgs && msgs.length > 0 ? msgs[msgs.length - 1] : undefined;
+      const onlineStatus =
+        contactOnlineStatusById.get(c.id) ||
+        resolveShowbizContactOnlineStatus(c, state, lastMsg?.createdAt);
+      return (
+        <ShowbizDmContactRow
+          contact={c}
+          lastMsg={lastMsg}
+          active={selectedContactIdValue === c.id}
+          onlineStatus={onlineStatus}
+          isShareMenuOpen={sharingContactId === c.id}
+          mcName={mcProfile.name}
+          scrollRootRef={dmListScrollRef}
+          onOpenContact={stableOpenContactDm}
+          onToggleShare={stableToggleShareContact}
+          onCloseShare={stableCloseShareContact}
+          onShareSocial={stableShareContactToSocial}
+          onDeleteContact={stableDeleteContact}
+        />
+      );
+    },
+    [
+      phone.dmThreads,
+      contactOnlineStatusById,
+      state,
+      selectedContactIdValue,
+      sharingContactId,
+      mcProfile.name,
+      stableToggleDmSection,
+      stableOpenContactDm,
+      stableToggleShareContact,
+      stableCloseShareContact,
+      stableShareContactToSocial,
+      stableDeleteContact,
+    ],
+  );
+
+  const getMessageKey = useCallback((msg: ShowbizPhoneMessage) => msg.id, []);
+  const estimateDmMsgHeight = useCallback(
+    (msg: ShowbizPhoneMessage) =>
+      Math.min(
+        240,
+        (msg.deliveryMode === 'proxy_reply' ? 84 : 64) +
+          Math.ceil((msg.text?.length || 0) / 38) * 18,
+      ),
+    [],
+  );
+  const renderDmMsg = useCallback(
+    (msg: ShowbizPhoneMessage) => (
+      <ShowbizDmMessageRow
+        msg={msg}
+        contactId={selectedContactIdValue || ''}
+        contactName={selectedContactNameValue}
+        onToggleLike={stableToggleDmLike}
+      />
+    ),
+    [selectedContactIdValue, selectedContactNameValue, stableToggleDmLike],
+  );
+
+  const getContactKey = useCallback((c: ShowbizPhoneContact) => c.id, []);
+  const estimateGroupPickerHeight = useCallback(() => 32, []);
+  const renderGroupPickerRow = useCallback(
+    (c: ShowbizPhoneContact) => (
+      <ShowbizGroupMemberPickerRow
+        contact={c}
+        checked={selectedGroupMemberIdSet.has(c.id)}
+        onToggle={stableToggleGroupMember}
+      />
+    ),
+    [selectedGroupMemberIdSet, stableToggleGroupMember],
+  );
+
+  const getGroupKey = useCallback((grp: ShowbizPhoneGroup) => grp.id, []);
+  const estimateGroupRowHeight = useCallback(() => 64, []);
+  const renderGroupRow = useCallback(
+    (grp: ShowbizPhoneGroup) => (
+      <ShowbizGroupListRow
+        group={grp}
+        active={selectedGroupIdValue === grp.id}
+        mcName={mcProfile.name}
+        onOpenGroup={stableOpenGroupRoom}
+        onDeleteGroup={stableDeleteGroup}
+      />
+    ),
+    [
+      selectedGroupIdValue,
+      mcProfile.name,
+      stableOpenGroupRoom,
+      stableDeleteGroup,
+    ],
+  );
+
+  const estimateGroupMsgHeight = useCallback(
+    (msg: ShowbizPhoneMessage) =>
+      Math.min(
+        240,
+        (msg.isMc ? 62 : 76) + Math.ceil((msg.text?.length || 0) / 38) * 18,
+      ),
+    [],
+  );
+  const renderGroupMsg = useCallback(
+    (msg: ShowbizPhoneMessage) => (
+      <ShowbizGroupMessageRow
+        msg={msg}
+        groupId={selectedGroupIdValue || ''}
+        onToggleLike={stableToggleGroupLike}
+      />
+    ),
+    [selectedGroupIdValue, stableToggleGroupLike],
+  );
+
+  const getPostKey = useCallback((post: ShowbizPhonePost) => post.id, []);
+  const estimatePostHeight = useCallback(
+    (post: ShowbizPhonePost) =>
+      (post.imageData ? 410 : 210) +
+      Math.min(260, (post.comments?.length || 0) * 44),
+    [],
+  );
+  const renderSocialPost = useCallback(
+    (post: ShowbizPhonePost) => (
+      <ShowbizSocialPostRow
+        post={post}
+        mcName={mcProfile.name}
+        mcHandle={mcProfile.handle}
+        mcAvatarData={mcProfile.avatarData}
+        authorContact={
+          !post.isMc ? contactById.get(post.authorId) : undefined
+        }
+        isReacting={reactingPostId === post.id}
+        isAttachingHere={uploadingImageScope === `post_${post.id}`}
+        attachOpen={attachPanelPostId === post.id}
+        commentDraft={commentDrafts[post.id] || ''}
+        onDeletePost={stableDeletePost}
+        onOpenLightbox={stableOpenLightbox}
+        onTriggerPickPostImage={stableTriggerPickPostImage}
+        onRemoveImage={stableRemoveImageFromPost}
+        onToggleAttachPanel={stableToggleAttachPanel}
+        onCloseAttachPanel={stableCloseAttachPanel}
+        onPasteClipboard={stablePasteClipboardToPost}
+        onPasteFile={stablePasteFileToPost}
+        onNotifyError={stableNotifyError}
+        onToggleLike={stableTogglePostLike}
+        onToggleShare={stableTogglePostShare}
+        onRefreshInteractions={stableRefreshPostInteractions}
+        onBridgeToStory={stableBridgePostToStory}
+        onChangeCommentDraft={stableChangeCommentDraft}
+        onSubmitComment={stableSubmitPostComment}
+      />
+    ),
+    [
+      mcProfile.name,
+      mcProfile.handle,
+      mcProfile.avatarData,
+      contactById,
+      reactingPostId,
+      uploadingImageScope,
+      attachPanelPostId,
+      commentDrafts,
+      stableDeletePost,
+      stableOpenLightbox,
+      stableTriggerPickPostImage,
+      stableRemoveImageFromPost,
+      stableToggleAttachPanel,
+      stableCloseAttachPanel,
+      stablePasteClipboardToPost,
+      stablePasteFileToPost,
+      stableNotifyError,
+      stableTogglePostLike,
+      stableTogglePostShare,
+      stableRefreshPostInteractions,
+      stableBridgePostToStory,
+      stableChangeCommentDraft,
+      stableSubmitPostComment,
+    ],
+  );
+
+  return (
+    <div className="w-full">
+      {/* Hidden shared file inputs for composer & attaching photo to existing NPC posts */}
+      <input
+        ref={composerFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void handleComposerImageFile(file);
+        }}
+      />
+      <input
+        ref={postFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          const targetId = pendingAttachPostIdRef.current;
+          if (file && targetId) {
+            void handleAttachImageToExistingPost(targetId, file);
+          }
+        }}
+      />
+      <input
+        ref={wallpaperFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) {
+            void handleUploadCustomWallpaper(file);
+          }
+        }}
+      />
+
+      {/* iPhone Titanium Chassis (Scoped exclusively to Điện thoại Showbiz) */}
+      <div className="ios-phone-chassis relative mx-auto w-full rounded-[30px] p-[5px] sm:rounded-[38px] sm:p-[7px] md:p-[8px]">
+        {/* Decorative Side Hardware Buttons (wide screens only so narrow phones never clip horizontally) */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -left-[2.5px] top-20 hidden h-6 w-[2.5px] rounded-l-sm bg-slate-400/55 md:block"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -left-[2.5px] top-30 hidden h-11 w-[2.5px] rounded-l-sm bg-slate-400/55 md:block"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -left-[2.5px] top-44 hidden h-11 w-[2.5px] rounded-l-sm bg-slate-400/55 md:block"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-[2.5px] top-32 hidden h-16 w-[2.5px] rounded-r-sm bg-slate-400/55 md:block"
+        />
+
+        {/* Inner iOS OLED Screen (Viewport-bounded height with smooth internal scroll) */}
+        <div className="ios-phone-screen flex flex-col overflow-hidden rounded-[25px] sm:rounded-[31px]">
+          {/* Compact iOS Status Bar + Dynamic Island */}
+          <div
+            aria-label="Thanh trạng thái iPhone"
+            className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-white/[0.06] bg-[#060911] px-3.5 py-2 select-none sm:px-5"
+          >
+            {/* Left: Live Clock */}
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="text-[12px] font-bold tracking-tight text-slate-100 tabular-nums">
+                {iosClockText}
+              </span>
+              <span className="hidden truncate text-[10px] font-medium text-slate-400 sm:inline">
+                Showbiz iOS
+              </span>
+            </div>
+
+            {/* Center: Dynamic Island */}
+            <div
+              aria-hidden="true"
+              className="ios-dynamic-island flex h-[20px] w-[78px] shrink-0 items-center justify-end rounded-full px-2 sm:h-[22px] sm:w-[100px]"
+            >
+              <span className="h-2 w-2 rounded-full bg-[#0d1c33] ring-1 ring-inset ring-sky-400/30" />
+            </div>
+
+            {/* Right: Cellular Signal + 5G + Wi-Fi + Battery */}
+            <div className="flex shrink-0 items-center justify-end gap-1.5 text-slate-200">
+              {/* 4-bar cellular signal */}
+              <svg
+                viewBox="0 0 16 12"
+                fill="none"
+                aria-hidden="true"
+                className="h-2.5 w-3.5 shrink-0"
+              >
+                <rect x="0.5" y="8" width="2.4" height="3.5" rx="0.7" fill="currentColor" />
+                <rect x="4.5" y="5.8" width="2.4" height="5.7" rx="0.7" fill="currentColor" />
+                <rect x="8.5" y="3.4" width="2.4" height="8.1" rx="0.7" fill="currentColor" />
+                <rect x="12.5" y="1" width="2.4" height="10.5" rx="0.7" fill="currentColor" />
+              </svg>
+              <span className="hidden text-[10px] font-semibold tracking-tight text-slate-300 sm:inline">
+                5G
+              </span>
+              <Wifi className="h-3 w-3 shrink-0 text-slate-200" aria-hidden="true" />
+              {/* Slim iOS Battery */}
+              <div className="flex items-center gap-0.5" aria-hidden="true">
+                <div className="relative flex h-[11px] w-[20px] items-center rounded-[3px] border border-slate-300/70 p-[1.5px]">
+                  <div className="h-full w-[82%] rounded-[1.5px] bg-emerald-400" />
+                </div>
+                <div className="h-[4.5px] w-[1.5px] rounded-r-xs bg-slate-300/70" />
+              </div>
+            </div>
+          </div>
+
+          {/* Main iPhone Screen Workspace with Fixed Dynamic Wallpaper + Smooth Internal Scroll */}
+          <div className="relative min-h-0 flex-1 overflow-hidden">
+            {activeTab === 'home' && (
+              <div
+                aria-hidden="true"
+                className="ios-wallpaper-layer pointer-events-none absolute inset-0 z-0"
+                style={{
+                  background: resolvedWallpaper.theme.backgroundStyle,
+                }}
+              >
+                {resolvedWallpaper.mode === 'custom' &&
+                  resolvedCustomWallpaperUrl && (
+                    <img
+                      src={resolvedCustomWallpaperUrl}
+                      alt=""
+                      className="h-full w-full object-cover"
+                    />
+                  )}
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background:
+                      resolvedWallpaper.mode === 'custom' &&
+                      resolvedCustomWallpaperUrl
+                        ? 'linear-gradient(180deg, rgba(6,10,20,0.48) 0%, rgba(6,10,20,0.58) 58%, rgba(5,9,18,0.82) 100%)'
+                        : 'linear-gradient(180deg, rgba(6,10,20,0.16) 0%, rgba(6,10,20,0.28) 65%, rgba(5,9,18,0.68) 100%)',
+                  }}
+                />
+              </div>
+            )}
+
+            <div className="ios-phone-scroll relative z-10 h-full overflow-y-auto space-y-2.5 p-2.5 sm:space-y-3 sm:p-3">
+      {/* Top Bar: Active Main Phone Owner + Modern Showbiz scope + AI Config summary + Sync / Junk / Auto-memory / Wallpaper / AI Settings */}
+      <div
+        className={`space-y-2 rounded-2xl p-2.5 sm:p-3 ${
+          activeTab === 'home'
+            ? 'ios-home-glass-card'
+            : 'border border-white/[0.08] bg-[#111929]'
+        }`}
+      >
+        {/* Active Main Identity Strip + Quick Custom MXH Name / @Handle Editor */}
+        <div
+          className={`space-y-2 rounded-xl px-2.5 py-2 ring-1 ring-inset ${
+            mcProfile.isGenericFallback
+              ? 'bg-amber-500/10 ring-amber-400/25'
+              : 'bg-sky-500/10 ring-sky-400/25'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <ContactAvatar
+                name={mcProfile.name}
+                avatarData={mcProfile.avatarData}
+                size="sm"
+                lazy={false}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                  <span className="shrink-0 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                    Đang cầm máy:
+                  </span>
+                  <span className="truncate font-bold text-slate-50">
+                    {mcProfile.name}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ring-inset whitespace-nowrap ${
+                      mcProfile.hasCustomSocialIdentity
+                        ? 'bg-amber-500/18 text-amber-200 ring-amber-400/35'
+                        : 'bg-sky-500/22 text-sky-200 ring-sky-400/35'
+                    }`}
+                  >
+                    {mcProfile.hasCustomSocialIdentity ? 'Tài khoản MXH' : 'Main'}
+                  </span>
+                  <span className="truncate text-[11px] font-medium text-sky-300/90">
+                    {mcProfile.handle}
+                  </span>
+                </div>
+                <p className="truncate text-[11px] text-slate-400">
+                  {mcProfile.isGenericFallback
+                    ? 'Chưa gắn thẻ Main trong Ảnh NV/NPC của save này — hãy gắn thẻ "Main" cho nhân vật chính để khóa danh tính.'
+                    : mcProfile.hasCustomSocialIdentity
+                      ? `Đang ẩn tên thật trên MXH · Thẻ Main truyện: ${mcProfile.realName} · Đời thường & Showbiz hiện đại`
+                      : `${mcProfile.sourceLabel}${mcProfile.role ? ` · ${mcProfile.role}` : ''} · Đời thường & Showbiz hiện đại`}
+                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-semibold tabular-nums">
+                  <span className="text-fuchsia-300">
+                    Follow Insta: {formatCompactMediaCount(creatorStats.instaFollowers)}
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-rose-300">
+                    Sub YouTube: {formatCompactMediaCount(creatorStats.youtubeSubscribers)}
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-amber-300">
+                    {mainYoutubeSubRank
+                      ? `BXH Sub: #${mainYoutubeSubRank}/20`
+                      : 'BXH Sub: Ngoài Top 20'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleIdentityEditor}
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                  identityEditorOpen
+                    ? 'bg-sky-500/24 text-sky-100 ring-sky-400/45'
+                    : 'bg-[#0d1524]/80 text-slate-200 ring-white/[0.12] hover:bg-[#132036] hover:text-white'
+                }`}
+              >
+                <Pencil className="h-3 w-3 shrink-0" />
+                <span>Đổi tên / @tag</span>
+              </button>
+            </div>
+          </div>
+
+          {identityEditorOpen && (() => {
+            const previewName =
+              sanitizeShowbizDisplayName(socialNameDraft) || mcProfile.realName;
+            const normalizedHandlePreview =
+              sanitizeShowbizCustomHandle(socialHandleDraft) ||
+              sanitizeShowbizCustomHandle(makeShowbizHandle(previewName, 0)) ||
+              mcProfile.defaultHandle;
+            return (
+              <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#0b1220]/90 p-2.5 sm:p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-100">
+                      Tùy chỉnh Tên hiển thị MXH &amp; Tag (@handle)
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Áp dụng cho bài đăng, bình luận, DM &amp; nhóm trên điện thoại này — giữ nguyên thẻ Main &ldquo;{mcProfile.realName}&rdquo; trong truyện.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="block space-y-1">
+                    <span className="block text-[11px] font-medium text-slate-300">
+                      Tên hiển thị MXH / Nghệ danh
+                    </span>
+                    <input
+                      type="text"
+                      value={socialNameDraft}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setSocialNameDraft(nextVal);
+                        if (!handleManuallyEdited) {
+                          const autoSlug = sanitizeShowbizCustomHandle(
+                            makeShowbizHandle(nextVal, 0),
+                          );
+                          setSocialHandleDraft(
+                            nextVal.trim() ? autoSlug : mcProfile.defaultHandle,
+                          );
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSaveSocialIdentity();
+                        }
+                      }}
+                      maxLength={48}
+                      placeholder="VD: Wavy, jennierubyjen, lalalisa..."
+                      className="min-h-[38px] w-full rounded-lg bg-[#0d1628] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <AtSign className="h-3 w-3 shrink-0 text-sky-300" />
+                        <span>Tag / Handle (@...)</span>
+                      </span>
+                      <span className="truncate text-[10px] text-sky-300/90">
+                        Hiển thị: {normalizedHandlePreview}
+                      </span>
+                    </span>
+                    <input
+                      type="text"
+                      value={socialHandleDraft}
+                      onChange={(e) => {
+                        setHandleManuallyEdited(true);
+                        setSocialHandleDraft(e.target.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSaveSocialIdentity();
+                        }
+                      }}
+                      maxLength={32}
+                      placeholder="VD: @wavy, @jennierubyjen..."
+                      className="min-h-[38px] w-full rounded-lg bg-[#0d1628] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                    />
+                  </label>
+                </div>
+
+                {/* Showbiz / Idol / Rapper Quick Presets */}
+                <div className="space-y-1">
+                  <span className="block text-[10.5px] font-medium text-slate-400">
+                    Gợi ý nhanh phong cách showbiz / rapper / idol:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {SHOWBIZ_MC_IDENTITY_PRESETS.map((preset) => {
+                      const isActivePreset =
+                        sanitizeShowbizDisplayName(socialNameDraft) ===
+                          preset.displayName &&
+                        sanitizeShowbizCustomHandle(socialHandleDraft) ===
+                          preset.handle;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setSocialNameDraft(preset.displayName);
+                            setSocialHandleDraft(preset.handle);
+                            setHandleManuallyEdited(true);
+                          }}
+                          title={`${preset.displayName} (${preset.handle}) · ${preset.vibe}`}
+                          className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium ring-1 ring-inset transition-colors whitespace-nowrap ${
+                            isActivePreset
+                              ? 'bg-sky-500/24 text-sky-100 ring-sky-400/45'
+                              : 'bg-white/[0.045] text-slate-300 ring-white/[0.08] hover:bg-white/[0.1] hover:text-white'
+                          }`}
+                        >
+                          <span className="font-semibold">{preset.displayName}</span>
+                          <span className="text-[10px] text-slate-400">
+                            {preset.handle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={handleResetSocialIdentity}
+                    disabled={!mcProfile.hasCustomSocialIdentity}
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.05] px-2.5 text-[11px] font-semibold text-slate-300 ring-1 ring-inset ring-white/[0.09] transition-colors hover:bg-white/[0.1] hover:text-white disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3 w-3 shrink-0" />
+                    <span>Mặc định ({mcProfile.realName})</span>
+                  </button>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIdentityEditorOpen(false)}
+                      className="inline-flex min-h-[34px] shrink-0 items-center rounded-lg bg-white/[0.05] px-3 text-[11px] font-semibold text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.1] whitespace-nowrap"
+                    >
+                      Đóng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveSocialIdentity}
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-sky-500/26 px-3.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/45 transition-colors hover:bg-sky-500/36 whitespace-nowrap"
+                    >
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>Lưu hồ sơ MXH</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] font-semibold text-slate-100">
+              <span>Điện thoại Showbiz</span>
+              <span className="text-slate-500">·</span>
+              <span className="text-slate-300 tabular-nums">
+                {cleanContacts.length} liên hệ
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className="text-slate-300 tabular-nums">
+                {phone.groups.length} nhóm
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className="text-slate-300 tabular-nums">
+                {phone.posts.length} bài MXH
+              </span>
+            </div>
+            <p className="truncate text-[10.5px] text-slate-400">
+              AI:{' '}
+              <span className="font-medium text-sky-300">
+                {runtime.effectiveModel || 'Chưa chọn model'}
+              </span>
+              {' · '}
+              {runtime.hasCustomEndpoint ? 'Endpoint riêng' : 'Endpoint chung'}
+            </p>
+          </div>
+
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              disabled={oneTapSyncing}
+              onClick={handleOneTapFullSync}
+              title={
+                phone.oneTapSyncSummary
+                  ? `Đã đồng bộ: ${phone.oneTapSyncSummary} — Bấm để đồng bộ lại toàn bộ`
+                  : 'Đồng bộ 1 lượt toàn bộ hồ sơ NV, BĐS & Garage, Follow Insta / Sub YouTube / BXH 20 kênh, danh bạ & feed sạch'
+              }
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-bold ring-1 ring-inset transition-colors whitespace-nowrap active:scale-[0.98] disabled:opacity-60 ${
+                isOneTapSyncedForCurrentSave
+                  ? 'bg-emerald-500/20 text-emerald-100 ring-emerald-400/40 hover:bg-emerald-500/28'
+                  : 'bg-gradient-to-r from-cyan-500/28 to-emerald-500/28 text-cyan-50 ring-cyan-400/45 hover:from-cyan-500/36 hover:to-emerald-500/36'
+              }`}
+            >
+              {oneTapSyncing ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : isOneTapSyncedForCurrentSave ? (
+                <CheckCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+              ) : (
+                <Zap className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+              )}
+              <span>
+                {oneTapSyncing
+                  ? 'Đang đồng bộ...'
+                  : isOneTapSyncedForCurrentSave
+                    ? 'Đã đồng bộ 1 lượt'
+                    : 'Đồng bộ 1 lượt'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomingPanelOpen((v) => !v)}
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                incomingPanelOpen || unreadSummary.total > 0
+                  ? 'bg-rose-500/18 text-rose-100 ring-rose-400/38 hover:bg-rose-500/26'
+                  : 'bg-indigo-500/16 text-indigo-100 ring-indigo-400/30 hover:bg-indigo-500/24'
+              }`}
+            >
+              {incomingLoading ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Bell className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>Tin nhắn đến</span>
+              {unreadSummary.total > 0 && (
+                <span className="inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white tabular-nums">
+                  {unreadSummary.total > 99 ? '99+' : unreadSummary.total}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleSyncSaveNpcs}
+              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500/16 px-2.5 text-[11.5px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/30 transition-colors hover:bg-sky-500/24 whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+              <span>Đồng bộ NPC</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCleanJunkContacts}
+              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl bg-white/[0.055] px-2.5 text-[11.5px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] transition-colors hover:bg-white/[0.1] whitespace-nowrap"
+            >
+              <Filter className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+              <span>Lọc tên rác</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleAutoSaveMemory}
+              title="Tự động lưu tóm tắt DM & Chat nhóm vào trí nhớ NPC và Trí nhớ dài hạn"
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                autoSaveMemoryEnabled
+                  ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/30 hover:bg-emerald-500/22'
+                  : 'bg-white/[0.05] text-slate-400 ring-white/[0.08] hover:bg-white/[0.09]'
+              }`}
+            >
+              <Brain className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Tự lưu trí nhớ: {autoSaveMemoryEnabled ? 'Bật' : 'Tắt'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWallpaperPanelOpen((v) => !v)}
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                wallpaperPanelOpen
+                  ? 'bg-fuchsia-500/20 text-fuchsia-100 ring-fuchsia-400/40'
+                  : 'bg-white/[0.055] text-slate-200 ring-white/[0.08] hover:bg-white/[0.1]'
+              }`}
+            >
+              <Image className="h-3.5 w-3.5 shrink-0 text-fuchsia-300" />
+              <span>Ảnh nền</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen((v) => !v)}
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                settingsOpen
+                  ? 'bg-amber-500/18 text-amber-200 ring-amber-400/35'
+                  : 'bg-white/[0.055] text-slate-200 ring-white/[0.08] hover:bg-white/[0.1]'
+              }`}
+            >
+              <Settings2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Cài đặt AI</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Dynamic Wallpaper Picker & Auto-by-Story Controls */}
+        {wallpaperPanelOpen && (
+          <div className="space-y-3 rounded-xl border border-fuchsia-400/22 bg-[#0c1424]/95 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                  <Image className="h-3.5 w-3.5 shrink-0 text-fuchsia-300" />
+                  <span>Ảnh nền iPhone Showbiz</span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  {resolvedWallpaper.reason} · {resolvedWallpaper.storyClockSummary}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleToggleWallpaperLock}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                    resolvedWallpaper.locked
+                      ? 'bg-amber-500/22 text-amber-100 ring-amber-400/40'
+                      : 'bg-white/[0.06] text-slate-200 ring-white/[0.1] hover:bg-white/[0.12]'
+                  }`}
+                >
+                  {resolvedWallpaper.locked ? (
+                    <Lock className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Unlock className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>{resolvedWallpaper.locked ? 'Đang khóa nền' : 'Khóa nền'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelectWallpaperAuto}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                    resolvedWallpaper.mode === 'auto' && !resolvedWallpaper.locked
+                      ? 'bg-sky-500/24 text-sky-100 ring-sky-400/45'
+                      : 'bg-white/[0.06] text-slate-200 ring-white/[0.1] hover:bg-white/[0.12]'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>Tự đổi theo truyện</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={wallpaperUploading}
+                  onClick={() => wallpaperFileInputRef.current?.click()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-fuchsia-500/22 px-2.5 text-[11px] font-semibold text-fuchsia-100 ring-1 ring-inset ring-fuchsia-400/40 hover:bg-fuchsia-500/32 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {wallpaperUploading ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                  ) : (
+                    <Upload className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>Chọn ảnh máy</span>
+                </button>
+                {resolvedWallpaper.mode === 'custom' && (
+                  <button
+                    type="button"
+                    onClick={handleClearCustomWallpaper}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[11px] font-semibold text-rose-200 ring-1 ring-inset ring-rose-400/30 hover:bg-rose-500/20 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3 w-3 shrink-0" />
+                    <span>Gỡ ảnh</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {SHOWBIZ_WALLPAPER_THEMES.map((theme) => {
+                const isSelected =
+                  resolvedWallpaper.mode !== 'custom' &&
+                  resolvedWallpaper.theme.id === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => handleSelectWallpaperPreset(theme.id)}
+                    className={`group relative overflow-hidden rounded-xl p-2.5 text-left ring-1 transition-all ${
+                      isSelected
+                        ? 'ring-2 ring-sky-400'
+                        : 'ring-white/[0.12] hover:ring-white/30'
+                    }`}
+                    style={{ background: theme.backgroundStyle }}
+                  >
+                    <div className="relative z-10">
+                      <div className="text-[11px] font-bold text-white drop-shadow-sm">
+                        {theme.shortLabel}
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] text-slate-200/85">
+                        {theme.label}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Proactive Incoming Messages Drawer */}
+        {incomingPanelOpen && (
+          <div className="space-y-2.5 rounded-xl border border-indigo-400/20 bg-[#0c1424]/95 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                  <Inbox className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                  <span>Hộp thư chủ động gửi tới {mcProfile.name}</span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Chỉ gọi AI khi bấm kiểm tra — tự khớp giờ trong truyện &amp; ngữ cảnh đời thường / showbiz hiện đại.
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {unreadSummary.total > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleMarkAllIncomingRead}
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12] whitespace-nowrap"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                    <span>Đọc hết</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCheckIncomingMessages()}
+                  disabled={incomingLoading}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-sky-500/24 px-3 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/45 transition-colors hover:bg-sky-500/34 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {incomingLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {incomingLoading ? 'Đang nhận tin...' : 'Nhận tin mới ngay'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Source focus chips */}
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {(
+                [
+                  { id: 'all', label: 'Đa nguồn (Tất cả)' },
+                  { id: 'friend', label: 'Bạn rủ đi chơi' },
+                  { id: 'npc', label: 'NPC chủ động' },
+                  { id: 'groups', label: 'Nhóm bạn / Gia đình' },
+                  { id: 'fan_page', label: 'Fan / Người lạ / Page' },
+                ] as Array<{ id: ShowbizIncomingFocus; label: string }>
+              ).map((opt) => {
+                const active = incomingFocus === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setIncomingFocus(opt.id)}
+                    aria-pressed={active}
+                    className={`inline-flex min-h-[30px] shrink-0 items-center rounded-lg px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-sky-500/24 text-sky-100 ring-1 ring-inset ring-sky-400/45'
+                        : 'bg-white/[0.045] text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.09] hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Unread Incoming Queue */}
+            {unreadSummary.items.length > 0 ? (
+              <div className="space-y-1.5 border-t border-white/[0.07] pt-2">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                  Tin nhắn đến chưa đọc ({unreadSummary.total})
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {unreadSummary.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleOpenUnreadItem(item)}
+                      className="flex min-w-0 items-start justify-between gap-2 rounded-xl bg-[#131e33]/90 p-2 text-left ring-1 ring-inset ring-sky-400/20 transition-all hover:bg-[#192844] hover:ring-sky-400/40"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[11.5px] font-semibold text-slate-100">
+                            {item.targetName}
+                          </span>
+                          <span className="shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-200 ring-1 ring-inset ring-indigo-400/30 whitespace-nowrap">
+                            {item.sourceLabel}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-slate-300">
+                          {item.targetType === 'group'
+                            ? `${item.senderName}: ${item.preview}`
+                            : item.preview}
+                        </p>
+                      </div>
+                      <span className="mt-0.5 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                        {item.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p className="border-t border-white/[0.06] pt-2 text-[11px] text-slate-400">
+                Hiện không có tin nhắn chưa đọc. Chọn nguồn mong muốn rồi bấm “Nhận tin mới ngay” để bạn bè, NPC, nhóm gia đình hoặc fan/page nhắn tới.
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible Dedicated AI Configuration */}
+        {settingsOpen && (
+          <div className="mt-3.5 space-y-3 border-t border-white/[0.08] pt-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-slate-100">
+                  Cấu hình AI riêng cho Điện thoại Showbiz
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Để trống bất kỳ ô nào để tự động lấy theo cấu hình chung. Mọi
+                  lượt gọi ở đây hoàn toàn độc lập với màn Truyện chính.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.07] hover:text-slate-100"
+                aria-label="Đóng cài đặt AI"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Model riêng (Slot Điện thoại)
+                </span>
+                <input
+                  type="text"
+                  value={cfgModel}
+                  onChange={(e) => setCfgModel(e.target.value)}
+                  placeholder={`Mặc định: ${state.config.model || 'gemini-2.5-flash'}`}
+                  className="min-h-[40px] w-full rounded-xl bg-[#0d1524] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Giao thức API
+                </span>
+                <select
+                  value={cfgProtocol}
+                  onChange={(e) =>
+                    setCfgProtocol(e.target.value as ApiProtocol | '')
+                  }
+                  className="min-h-[40px] w-full rounded-xl bg-[#0d1524] px-3 text-xs text-slate-100 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                >
+                  <option value="">
+                    Theo cấu hình chung ({state.config.apiProtocol || 'openai'})
+                  </option>
+                  <option value="openai">OpenAI Compatible</option>
+                  <option value="gemini">Google Gemini Native</option>
+                  <option value="auto">Tự động phát hiện</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Proxy Endpoint URL riêng
+                </span>
+                <input
+                  type="url"
+                  value={cfgUrl}
+                  onChange={(e) => setCfgUrl(e.target.value)}
+                  placeholder={
+                    state.config.proxyUrl || 'https://.../v1/chat/completions'
+                  }
+                  className="min-h-[40px] w-full rounded-xl bg-[#0d1524] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  API Key riêng
+                </span>
+                <input
+                  type="password"
+                  value={cfgKey}
+                  onChange={(e) => setCfgKey(e.target.value)}
+                  placeholder="Để trống để dùng Key chung"
+                  className="min-h-[40px] w-full rounded-xl bg-[#0d1524] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={cfgUseProxy}
+                  onChange={(e) => setCfgUseProxy(e.target.checked)}
+                  className="h-4 w-4 rounded border-white/20 bg-[#0d1524] text-sky-400"
+                />
+                <span>Đi qua Server Proxy (/api/proxy) chống lỗi CORS</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetAiConfig}
+                  className="min-h-[36px] rounded-xl bg-white/[0.05] px-3 text-xs font-semibold text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.09]"
+                >
+                  Dùng mặc định chung
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTestAiConnection}
+                  disabled={testingConn}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white/[0.07] px-3 text-xs font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.12] hover:bg-white/[0.12] disabled:opacity-50"
+                >
+                  {testingConn ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wifi className="h-3.5 w-3.5 text-emerald-300" />
+                  )}
+                  <span>Test kết nối</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAiConfig}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-sky-500/24 px-3.5 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/40 hover:bg-sky-500/32"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Lưu cấu hình</span>
+                </button>
+              </div>
+            </div>
+
+            {testResult && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs ring-1 ring-inset ${
+                  testResult.ok
+                    ? 'bg-emerald-500/12 text-emerald-200 ring-emerald-400/25'
+                    : 'bg-rose-500/12 text-rose-200 ring-rose-400/25'
+                }`}
+              >
+                {testResult.message}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* iPhone HOME SCREEN (Default App Icon Grid + Story-Synced Widgets + Auto-Changing Wallpaper) */}
+      {activeTab === 'home' && (() => {
+        const featuredChart =
+          economy.billboard.find((e) => e.isStoryArtist) ||
+          economy.melon.find((e) => e.isStoryArtist) ||
+          economy.billboard[0];
+        const storyStock =
+          economy.marketAssets.find((a) => a.isStoryLinked) ||
+          economy.marketAssets[0];
+        const risingChartCount =
+          economy.billboard.filter((e) => e.isStoryArtist && e.prevRank > e.rank)
+            .length +
+          economy.melon.filter((e) => e.isStoryArtist && e.prevRank > e.rank)
+            .length;
+        const activeVenturesCount = economy.ventures.filter(
+          (v) => v.status === 'active',
+        ).length;
+        const musicReleasesCount = (phone.musicReleases || []).length;
+        const trendingVideosCount = (phone.trendingVideos || []).length;
+        const newsArticlesCount = (phone.newsArticles || []).length;
+
+        const homeApps: Array<{
+          id: Exclude<PhoneTab, 'home'>;
+          label: string;
+          sublabel: string;
+          icon: React.ComponentType<{ className?: string }>;
+          gradient: string;
+          badge?: number;
+          badgeTone?: 'rose' | 'emerald' | 'sky' | 'amber';
+        }> = [
+          {
+            id: 'social',
+            label: 'MXH',
+            sublabel: `${visiblePosts.length} bài`,
+            icon: Sparkles,
+            gradient:
+              'linear-gradient(145deg, #f43f5e 0%, #ec4899 52%, #f97316 100%)',
+            badge: visiblePosts.length > 0 ? visiblePosts.length : undefined,
+            badgeTone: 'sky',
+          },
+          {
+            id: 'dm',
+            label: 'Tin nhắn riêng',
+            sublabel: `${cleanContacts.length} liên hệ`,
+            icon: MessageCircle,
+            gradient:
+              'linear-gradient(145deg, #22c55e 0%, #10b981 55%, #059669 100%)',
+            badge:
+              unreadSummary.dmUnread > 0 ? unreadSummary.dmUnread : undefined,
+            badgeTone: 'rose',
+          },
+          {
+            id: 'groups',
+            label: 'Chat nhóm',
+            sublabel: `${phone.groups.length} nhóm`,
+            icon: Users,
+            gradient:
+              'linear-gradient(145deg, #38bdf8 0%, #3b82f6 55%, #6366f1 100%)',
+            badge:
+              unreadSummary.groupUnread > 0
+                ? unreadSummary.groupUnread
+                : undefined,
+            badgeTone: 'rose',
+          },
+          {
+            id: 'video_music',
+            label: 'Video & Nhạc',
+            sublabel:
+              musicReleasesCount > 0
+                ? `${musicReleasesCount} nhạc · ${trendingVideosCount || 'Top'} trend`
+                : 'Top Trending · Upload',
+            icon: Play,
+            gradient:
+              'linear-gradient(145deg, #ef4444 0%, #dc2626 54%, #991b1b 100%)',
+            badge:
+              musicReleasesCount > 0
+                ? musicReleasesCount
+                : trendingVideosCount > 0
+                  ? trendingVideosCount
+                  : undefined,
+            badgeTone: 'rose',
+          },
+          {
+            id: 'news',
+            label: 'Tin tức Showbiz',
+            sublabel:
+              newsArticlesCount > 0
+                ? `${newsArticlesCount} tin nóng`
+                : 'Drama · Phỏng vấn',
+            icon: Newspaper,
+            gradient:
+              'linear-gradient(145deg, #f97316 0%, #e11d48 54%, #9f1239 100%)',
+            badge: newsArticlesCount > 0 ? newsArticlesCount : undefined,
+            badgeTone: 'amber',
+          },
+          {
+            id: 'charts_market',
+            label: 'BXH & Thị trường',
+            sublabel: 'Nhạc · Cổ phiếu · Coin',
+            icon: BarChart3,
+            gradient:
+              'linear-gradient(145deg, #f59e0b 0%, #ea580c 52%, #db2777 100%)',
+            badge: risingChartCount > 0 ? risingChartCount : undefined,
+            badgeTone: 'emerald',
+          },
+          {
+            id: 'bank_biz',
+            label: 'Ngân hàng & KD',
+            sublabel: formatUsd(netWorthSummary.cashUsd, { compact: true }),
+            icon: Landmark,
+            gradient:
+              'linear-gradient(145deg, #0ea5e9 0%, #0f766e 56%, #064e3b 100%)',
+            badge: activeVenturesCount > 0 ? activeVenturesCount : undefined,
+            badgeTone: 'emerald',
+          },
+        ];
+
+        return (
+          <div className="space-y-4 py-1 sm:py-2">
+            {/* Compact iOS Clock & Story Atmosphere Banner */}
+            <div className="flex flex-wrap items-end justify-between gap-2 px-1">
+              <div>
+                <div className="text-3xl font-bold tracking-tight text-white drop-shadow-sm tabular-nums sm:text-4xl">
+                  {iosClockText}
+                </div>
+                <p className="mt-0.5 text-[11.5px] font-medium text-slate-200/90 drop-shadow-sm">
+                  {resolvedWallpaper.storyClockSummary} ·{' '}
+                  {resolvedWallpaper.theme.label}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWallpaperPanelOpen((v) => !v)}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-black/35 px-2.5 text-[11px] font-semibold text-slate-100 ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors hover:bg-black/50"
+              >
+                <Image className="h-3.5 w-3.5 shrink-0 text-fuchsia-300" />
+                <span>
+                  {resolvedWallpaper.locked
+                    ? 'Nền đang khóa'
+                    : resolvedWallpaper.mode === 'auto'
+                      ? 'Nền tự đổi'
+                      : 'Đổi ảnh nền'}
+                </span>
+              </button>
+            </div>
+
+            {/* 2 Compact iOS Live Widgets */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('charts_market')}
+                className="ios-home-glass-card group flex min-h-[82px] items-center justify-between gap-3 rounded-2xl p-3.5 text-left transition-transform active:scale-[0.985]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-amber-300">
+                    <BarChart3 className="h-3.5 w-3.5 shrink-0" />
+                    <span>BXH &amp; Thị trường</span>
+                  </div>
+                  <div className="mt-1 truncate text-xs font-bold text-white">
+                    {featuredChart
+                      ? `#${featuredChart.rank} ${featuredChart.title}`
+                      : 'Billboard & Melon Top 100'}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-300">
+                    {featuredChart
+                      ? `${featuredChart.artist} · ${featuredChart.board === 'billboard' ? 'Billboard' : 'Melon'}`
+                      : 'Cập nhật theo truyện'}
+                  </div>
+                </div>
+                {storyStock && (
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div className="text-[11px] font-bold text-slate-200">
+                      {storyStock.symbol}
+                    </div>
+                    <div className="text-xs font-bold text-white">
+                      {formatUsd(storyStock.priceUsd)}
+                    </div>
+                    <div
+                      className={`text-[10.5px] font-semibold ${
+                        storyStock.changePct >= 0
+                          ? 'text-emerald-300'
+                          : 'text-rose-300'
+                      }`}
+                    >
+                      {formatSignedPct(storyStock.changePct)}
+                    </div>
+                  </div>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('bank_biz')}
+                className="ios-home-glass-card group flex min-h-[82px] items-center justify-between gap-3 rounded-2xl p-3.5 text-left transition-transform active:scale-[0.985]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-emerald-300">
+                    <Landmark className="h-3.5 w-3.5 shrink-0" />
+                    <span>Ngân hàng &amp; Kinh doanh</span>
+                  </div>
+                  <div className="mt-1 truncate text-base font-bold text-white tabular-nums">
+                    {formatUsd(netWorthSummary.totalNetWorthUsd)}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-300 tabular-nums">
+                    Tiền mặt {formatUsd(netWorthSummary.cashUsd, { compact: true })} ·{' '}
+                    {activeVenturesCount} dự án đang chạy
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-white" />
+              </button>
+            </div>
+
+            {/* iPhone App Icon Grid */}
+            <div className="grid grid-cols-3 gap-x-3 gap-y-4 px-1 pt-1 sm:grid-cols-4 sm:gap-x-4">
+              {homeApps.map((app) => {
+                const Icon = app.icon;
+                return (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => setActiveTab(app.id)}
+                    className="ios-app-tile flex flex-col items-center gap-1.5 text-center focus:outline-none"
+                  >
+                    <div className="relative">
+                      <div
+                        className="ios-app-squircle flex h-[60px] w-[60px] items-center justify-center rounded-[18px] text-white sm:h-[64px] sm:w-[64px]"
+                        style={{ background: app.gradient }}
+                      >
+                        <Icon className="h-7 w-7 shrink-0 drop-shadow-sm" />
+                      </div>
+                      {typeof app.badge === 'number' && app.badge > 0 && (
+                        <span
+                          className={`absolute -top-1.5 -right-1.5 inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-white shadow-md ring-2 ring-[#070b14] tabular-nums ${
+                            app.badgeTone === 'rose'
+                              ? 'bg-rose-500'
+                              : app.badgeTone === 'emerald'
+                                ? 'bg-emerald-500'
+                                : app.badgeTone === 'amber'
+                                  ? 'bg-amber-500'
+                                  : 'bg-sky-500'
+                          }`}
+                        >
+                          {app.badge > 99 ? '99+' : app.badge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 max-w-full">
+                      <div className="truncate text-[11.5px] font-semibold leading-tight text-white drop-shadow-sm">
+                        {app.label}
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] text-slate-300/85 tabular-nums">
+                        {app.sublabel}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Compact iOS Sub-App Header & Quick Switcher (shown inside any opened app) */}
+      {activeTab !== 'home' && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-[#0c1322] px-2.5 py-2">
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-white/[0.07] px-3 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-white/[0.1] transition-colors hover:bg-white/[0.12] whitespace-nowrap"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                <span>Màn hình chính</span>
+              </button>
+              {onReturnToStory && (
+                <button
+                  type="button"
+                  onClick={onReturnToStory}
+                  title="Quay lại trang truyện chính"
+                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl bg-sky-500/14 px-2.5 text-[11px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/28 transition-colors hover:bg-sky-500/22 whitespace-nowrap sm:hidden"
+                >
+                  <span>Truyện</span>
+                </button>
+              )}
+            </div>
+
+            <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
+              {(
+                [
+                  {
+                    id: 'social',
+                    label: 'MXH',
+                    icon: Sparkles,
+                    unread: 0,
+                  },
+                  {
+                    id: 'dm',
+                    label: 'DM',
+                    icon: MessageCircle,
+                    unread: unreadSummary.dmUnread,
+                  },
+                  {
+                    id: 'groups',
+                    label: 'Nhóm',
+                    icon: Users,
+                    unread: unreadSummary.groupUnread,
+                  },
+                  {
+                    id: 'video_music',
+                    label: 'Video & Nhạc',
+                    icon: Play,
+                    unread: 0,
+                  },
+                  {
+                    id: 'news',
+                    label: 'Tin tức',
+                    icon: Newspaper,
+                    unread: 0,
+                  },
+                  {
+                    id: 'charts_market',
+                    label: 'BXH',
+                    icon: BarChart3,
+                    unread: 0,
+                  },
+                  {
+                    id: 'bank_biz',
+                    label: 'Ngân hàng',
+                    icon: Landmark,
+                    unread: 0,
+                  },
+                ] as const
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11.5px] font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-sky-500/22 text-sky-100 ring-1 ring-inset ring-sky-400/40'
+                        : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{tab.label}</span>
+                    {tab.unread > 0 && (
+                      <span className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white tabular-nums">
+                        {tab.unread > 99 ? '99+' : tab.unread}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1: DM (1-ON-1) */}
+      {activeTab === 'dm' && (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-12 md:gap-6 lg:gap-8">
+          {/* Contact list column */}
+          <div
+            className={`space-y-2.5 rounded-2xl bg-[#131d2f]/95 p-3 ring-1 ring-white/[0.08] md:col-span-5 ${
+              mobileDmThreadOpen && selectedContact ? 'hidden md:block' : 'block'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-xs font-bold text-slate-200 tabular-nums">
+                Danh bạ trong save ({cleanContacts.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setAddContactOpen((v) => !v)}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-white/[0.06] px-2.5 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.09] hover:bg-white/[0.11] whitespace-nowrap"
+              >
+                <UserPlus className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <span>Thêm người</span>
+              </button>
+            </div>
+
+            {addContactOpen && (
+              <div className="space-y-2 rounded-xl bg-[#0d1524] p-2.5 ring-1 ring-white/[0.08]">
+                <input
+                  type="text"
+                  value={newContactName}
+                  onChange={(e) => setNewContactName(e.target.value)}
+                  placeholder="Họ tên NPC (VD: Tô Hoài Cẩn)"
+                  className="min-h-[38px] w-full rounded-lg bg-[#141e30] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none focus:ring-sky-400/50"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={newContactRole}
+                    onChange={(e) => setNewContactRole(e.target.value)}
+                    placeholder="Vai trò (VD: Đạo diễn)"
+                    className="min-h-[36px] w-full rounded-lg bg-[#141e30] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={newContactRelation}
+                    onChange={(e) => setNewContactRelation(e.target.value)}
+                    placeholder="Quan hệ với MC"
+                    className="min-h-[36px] w-full rounded-lg bg-[#141e30] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAddContactOpen(false)}
+                    className="min-h-[34px] rounded-lg px-2.5 text-xs text-slate-400 hover:text-slate-200"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddManualContact}
+                    className="min-h-[34px] rounded-lg bg-sky-500/24 px-3 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/35 hover:bg-sky-500/32"
+                  >
+                    Lưu liên hệ
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Quick Search + Group Filter Tabs */}
+            {cleanContacts.length > 0 && (
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={dmSearchQuery}
+                    onChange={(e) => setDmSearchQuery(e.target.value)}
+                    placeholder="Tìm tên, vai trò, @handle..."
+                    aria-label="Tìm liên hệ DM"
+                    className="min-h-[38px] w-full rounded-xl bg-[#0d1524] pr-8 pl-8 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none focus:ring-sky-400/50"
+                  />
+                  {dmSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setDmSearchQuery('')}
+                      aria-label="Xóa từ khóa tìm kiếm"
+                      className="absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.08] hover:text-slate-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {(
+                    [
+                      {
+                        id: 'all',
+                        label: 'Tất cả',
+                        count: categorizedDmContacts.totalMatched,
+                      },
+                      {
+                        id: 'known',
+                        label: 'Người quen',
+                        count: categorizedDmContacts.known.length,
+                      },
+                      {
+                        id: 'stranger',
+                        label: 'Người lạ/Page',
+                        count: categorizedDmContacts.stranger.length,
+                      },
+                    ] as Array<{
+                      id: DmFilterTab;
+                      label: string;
+                      count: number;
+                    }>
+                  ).map((chip) => {
+                    const isChipActive = dmFilterTab === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setDmFilterTab(chip.id)}
+                        className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                          isChipActive
+                            ? 'bg-sky-500/20 text-sky-100 ring-1 ring-inset ring-sky-400/35'
+                            : 'bg-[#0d1524]/90 text-slate-400 ring-1 ring-inset ring-white/[0.06] hover:text-slate-200'
+                        }`}
+                      >
+                        <span>{chip.label}</span>
+                        <span className="opacity-75">({chip.count})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Bộ lọc theo thời gian hội thoại gần nhất */}
+                <div
+                  className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5"
+                  role="group"
+                  aria-label="Lọc hội thoại DM theo thời gian"
+                >
+                  <Clock className="mr-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  {(
+                    [
+                      {
+                        id: 'all',
+                        label: 'Mọi lúc',
+                        count: null,
+                      },
+                      {
+                        id: 'today',
+                        label: 'Hôm nay',
+                        count: categorizedDmContacts.timeCounts.today,
+                      },
+                      {
+                        id: 'week',
+                        label: 'Tuần này',
+                        count: categorizedDmContacts.timeCounts.week,
+                      },
+                      {
+                        id: 'older',
+                        label: 'Cũ hơn',
+                        count: categorizedDmContacts.timeCounts.older,
+                      },
+                    ] as Array<{
+                      id: DmTimeFilter;
+                      label: string;
+                      count: number | null;
+                    }>
+                  ).map((chip) => {
+                    const isTimeActive = dmTimeFilter === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setDmTimeFilter(chip.id)}
+                        aria-pressed={isTimeActive}
+                        className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                          isTimeActive
+                            ? 'bg-indigo-500/22 text-indigo-100 ring-1 ring-inset ring-indigo-400/40'
+                            : 'bg-[#0d1524]/80 text-slate-400 ring-1 ring-inset ring-white/[0.06] hover:text-slate-200'
+                        }`}
+                      >
+                        <span>{chip.label}</span>
+                        {chip.count !== null && (
+                          <span className="opacity-75">({chip.count})</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {cleanContacts.length === 0 ? (
+              <div className="rounded-xl bg-[#0d1524]/80 p-5 text-center ring-1 ring-white/[0.06]">
+                <p className="text-xs font-semibold text-slate-200">
+                  Chưa có liên hệ nào trong save này
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Bấm “Đồng bộ NPC” để kéo đúng các nhân vật đã gặp trong save
+                  hiện tại, hoặc thêm thủ công.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleSyncSaveNpcs}
+                  className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-sky-500/20 px-3.5 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/35 hover:bg-sky-500/28"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                  <span>Đồng bộ NPC từ save hiện tại</span>
+                </button>
+              </div>
+            ) : categorizedDmContacts.totalMatched === 0 ? (
+              <div className="rounded-xl bg-[#0d1524]/80 p-4 text-center ring-1 ring-white/[0.06]">
+                <p className="text-xs text-slate-300">
+                  {dmSearchQuery.trim() && dmTimeFilter !== 'all'
+                    ? `Không tìm thấy hội thoại khớp với “${dmSearchQuery.trim()}” trong mục ${
+                        dmTimeFilter === 'today'
+                          ? 'Hôm nay'
+                          : dmTimeFilter === 'week'
+                            ? 'Tuần này'
+                            : 'Cũ hơn'
+                      }.`
+                    : dmTimeFilter !== 'all'
+                      ? `Chưa có hội thoại DM nào trong mục “${
+                          dmTimeFilter === 'today'
+                            ? 'Hôm nay'
+                            : dmTimeFilter === 'week'
+                              ? 'Tuần này'
+                              : 'Cũ hơn'
+                        }”.`
+                      : `Không tìm thấy liên hệ khớp với “${dmSearchQuery.trim()}”.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDmSearchQuery('');
+                    setDmFilterTab('all');
+                    setDmTimeFilter('all');
+                  }}
+                  className="mt-2 inline-flex min-h-[34px] items-center rounded-lg bg-white/[0.07] px-3 text-[11px] font-semibold text-slate-200 hover:bg-white/[0.12]"
+                >
+                  Xóa bộ lọc
+                </button>
+              </div>
+            ) : !dmRowsLayout.hasVisibleSections ? (
+              <div className="rounded-xl bg-[#0d1524]/80 p-4 text-center ring-1 ring-white/[0.06]">
+                <p className="text-xs text-slate-300">
+                  Chưa có liên hệ nào trong nhóm{' '}
+                  <span className="font-semibold text-slate-100">
+                    {dmFilterTab === 'known' ? 'Người quen' : 'Người lạ/Page'}
+                  </span>
+                  .
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setDmFilterTab('all')}
+                  className="mt-2 inline-flex min-h-[34px] items-center rounded-lg bg-white/[0.07] px-3 text-[11px] font-semibold text-slate-200 hover:bg-white/[0.12]"
+                >
+                  Xem tất cả liên hệ
+                </button>
+              </div>
+            ) : (
+              <VirtualList
+                items={dmRowsLayout.rows}
+                getItemKey={getDmRowKey}
+                estimateItemHeight={estimateDmRowHeight}
+                scrollMode="container"
+                scrollContainerRef={dmListScrollRef}
+                gap={6}
+                overscanPx={220}
+                fallbackViewportHeight={460}
+                ariaLabel="Danh sách liên hệ DM"
+                className="max-h-[460px] overflow-y-auto overscroll-contain pr-0.5"
+                renderItem={renderDmRow}
+              />
+            )}
+          </div>
+
+          {/* Active DM Thread column */}
+          <div
+            className={`flex min-h-[420px] flex-col rounded-2xl bg-[#131d2f]/95 ring-1 ring-white/[0.08] md:col-span-7 ${
+              mobileDmThreadOpen && selectedContact ? 'flex' : 'hidden md:flex'
+            }`}
+          >
+            {selectedContact ? (() => {
+              const selectedLastMsg =
+                selectedDmMessages[selectedDmMessages.length - 1];
+              const selectedOnlineStatus = resolveShowbizContactOnlineStatus(
+                selectedContact,
+                state,
+                selectedLastMsg?.createdAt,
+              );
+              return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setMobileDmThreadOpen(false)}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.06] text-slate-200 md:hidden"
+                      aria-label="Quay lại danh bạ"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </button>
+                    <ContactAvatar
+                      name={selectedContact.name}
+                      avatarData={selectedContact.avatarData}
+                      size="sm"
+                      lazy={false}
+                      online={selectedOnlineStatus.isOnline}
+                      onlineTitle={selectedOnlineStatus.detail}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-xs font-bold text-slate-100">
+                          {selectedContact.name}
+                        </span>
+                        {selectedContact.verified && (
+                          <BadgeCheck
+                            className="h-3.5 w-3.5 shrink-0 text-sky-400"
+                            aria-label="Tài khoản đã xác minh"
+                          />
+                        )}
+                        {selectedOnlineStatus.storyCondition.kind !==
+                        'normal' ? (
+                          <span
+                            title={selectedOnlineStatus.storyCondition.detail}
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset whitespace-nowrap ${
+                              selectedOnlineStatus.storyCondition.kind ===
+                              'hospitalized_or_injured'
+                                ? 'bg-rose-500/18 text-rose-200 ring-rose-400/35'
+                                : selectedOnlineStatus.storyCondition.kind ===
+                                    'unreachable'
+                                  ? 'bg-slate-500/25 text-slate-200 ring-slate-400/35'
+                                  : selectedOnlineStatus.storyCondition.kind ===
+                                      'busy_schedule'
+                                    ? 'bg-amber-500/16 text-amber-200 ring-amber-400/30'
+                                    : 'bg-violet-500/18 text-violet-200 ring-violet-400/35'
+                            }`}
+                          >
+                            {selectedOnlineStatus.storyCondition.badgeLabel}
+                          </span>
+                        ) : selectedOnlineStatus.isOnline ? (
+                          <span
+                            title={selectedOnlineStatus.detail}
+                            className="shrink-0 text-[10px] font-semibold text-emerald-300 whitespace-nowrap"
+                          >
+                            · Đang online
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-400">
+                        {[
+                          selectedContact.role,
+                          selectedContact.relation,
+                          selectedContact.handle,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                      {typeof selectedContact.followers === 'number' &&
+                        selectedContact.followers > 0 && (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-400 tabular-nums">
+                            <span className="font-medium text-slate-300 whitespace-nowrap">
+                              {formatFollowerCount(selectedContact.followers)}{' '}
+                              người theo dõi
+                            </span>
+                            {typeof selectedContact.followerDelta === 'number' &&
+                              selectedContact.followerDelta !== 0 && (
+                                <span
+                                  title={
+                                    selectedContact.followerEventReason ||
+                                    'Biến động follower do sự kiện lớn gần đây'
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset whitespace-nowrap ${
+                                    selectedContact.followerDelta > 0
+                                      ? 'bg-emerald-500/14 text-emerald-200 ring-emerald-400/30'
+                                      : 'bg-rose-500/14 text-rose-200 ring-rose-400/30'
+                                  }`}
+                                >
+                                  {selectedContact.followerDelta > 0 ? (
+                                    <TrendingUp className="h-3 w-3 shrink-0" />
+                                  ) : (
+                                    <TrendingDown className="h-3 w-3 shrink-0" />
+                                  )}
+                                  <span>
+                                    {formatFollowerDelta(
+                                      selectedContact.followerDelta,
+                                    )}
+                                  </span>
+                                </span>
+                              )}
+                          </div>
+                        )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {selectedDmMessages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleSaveDmMemory(
+                            selectedContact,
+                            selectedDmMessages,
+                            false,
+                          )
+                        }
+                        disabled={dmMemorySaving}
+                        title="Trích xuất & lưu tóm tắt đoạn DM này vào trí nhớ của NPC và Trí nhớ dài hạn"
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 text-[11px] font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/30 hover:bg-emerald-500/24 disabled:opacity-45"
+                      >
+                        {dmMemorySaving ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Brain className="h-3.5 w-3.5" />
+                        )}
+                        <span>Lưu trí nhớ</span>
+                      </button>
+                    )}
+
+                    {selectedDmMessages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePhone((prev) => ({
+                            ...prev,
+                            dmThreads: {
+                              ...prev.dmThreads,
+                              [selectedContact.id]: [],
+                            },
+                          }))
+                        }
+                        className="min-h-[32px] rounded-lg px-2 text-[11px] font-medium text-slate-400 hover:bg-white/[0.06] hover:text-rose-300"
+                      >
+                        Xóa chat
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live story condition sync banner when NPC is injured/unreachable/busy/in crisis */}
+                {selectedOnlineStatus.storyCondition.kind !== 'normal' && (
+                  <div
+                    className={`flex items-start gap-2 border-b px-3.5 py-2 text-[11px] leading-snug ${
+                      selectedOnlineStatus.storyCondition.kind ===
+                      'hospitalized_or_injured'
+                        ? 'border-rose-400/15 bg-rose-500/[0.08] text-rose-100'
+                        : selectedOnlineStatus.storyCondition.kind ===
+                            'unreachable'
+                          ? 'border-slate-400/15 bg-slate-500/[0.12] text-slate-200'
+                          : selectedOnlineStatus.storyCondition.kind ===
+                              'busy_schedule'
+                            ? 'border-amber-400/15 bg-amber-500/[0.08] text-amber-100'
+                            : 'border-violet-400/15 bg-violet-500/[0.08] text-violet-100'
+                    }`}
+                  >
+                    {selectedOnlineStatus.storyCondition.kind ===
+                    'busy_schedule' ? (
+                      <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-85" />
+                    ) : (
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-85" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <span className="font-semibold">
+                        Đồng bộ mạch truyện ·{' '}
+                        {selectedOnlineStatus.storyCondition.badgeLabel}:
+                      </span>{' '}
+                      <span className="opacity-90">
+                        {selectedOnlineStatus.storyCondition.detail}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Saved NPC memory notes preview */}
+                {selectedContact.memoryNotes &&
+                  selectedContact.memoryNotes.length > 0 && (
+                    <div className="border-b border-white/[0.06] bg-emerald-500/[0.06] px-3.5 py-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowContactMemories((v) => !v)}
+                        className="flex w-full items-center justify-between gap-2 text-left text-[11px] font-medium text-emerald-200"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Brain className="h-3.5 w-3.5 text-emerald-300" />
+                          <span>
+                            {selectedContact.name} đang ghi nhớ{' '}
+                            {selectedContact.memoryNotes.length} ký ức từ DM /
+                            Nhóm
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-emerald-300/80">
+                          {showContactMemories ? 'Thu gọn' : 'Xem'}
+                        </span>
+                      </button>
+                      {showContactMemories && (
+                        <ul className="mt-1.5 space-y-1 border-t border-emerald-400/15 pt-1.5 text-[11px] text-slate-300">
+                          {selectedContact.memoryNotes
+                            .slice(-5)
+                            .map((note, idx) => (
+                              <li key={idx} className="leading-snug">
+                                • {note}
+                              </li>
+                            ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
+                {selectedDmMessages.length === 0 ? (
+                  <div className="max-h-[380px] flex-1 overflow-y-auto p-3.5">
+                    <div className="py-10 text-center text-xs text-slate-400">
+                      Bắt đầu nhắn tin riêng với{' '}
+                      <span className="font-semibold text-slate-200">
+                        {selectedContact.name}
+                      </span>
+                      . Tin nhắn và trí nhớ NPC được lưu riêng theo save này.
+                    </div>
+                    {dmSending && (
+                      <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-400">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                        <span>
+                          {selectedOnlineStatus.storyCondition
+                            .cannotReplyDirectly
+                            ? `Đang gửi tin tới máy của ${selectedContact.name}...`
+                            : selectedOnlineStatus.storyCondition.delayedReply
+                              ? `Đang gửi tin (${selectedOnlineStatus.storyCondition.badgeLabel.toLowerCase()})...`
+                              : `${selectedContact.name} đang soạn tin...`}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <VirtualList
+                    items={selectedDmMessages}
+                    getItemKey={getMessageKey}
+                    estimateItemHeight={estimateDmMsgHeight}
+                    scrollMode="container"
+                    gap={10}
+                    overscanPx={260}
+                    fallbackViewportHeight={380}
+                    autoScrollToBottomKey={`${selectedContact.id}:${selectedDmMessages.length}:${dmSending ? 1 : 0}`}
+                    ariaLabel={`Hội thoại với ${selectedContact.name}`}
+                    className="max-h-[380px] flex-1 overflow-y-auto overscroll-contain p-3.5"
+                    renderItem={renderDmMsg}
+                    footer={
+                      dmSending ? (
+                        <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-400">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                          <span>
+                            {selectedOnlineStatus.storyCondition
+                              .cannotReplyDirectly
+                              ? `Đang gửi tin tới máy của ${selectedContact.name}...`
+                              : selectedOnlineStatus.storyCondition.delayedReply
+                                ? `Đang gửi tin (${selectedOnlineStatus.storyCondition.badgeLabel.toLowerCase()})...`
+                                : `${selectedContact.name} đang soạn tin...`}
+                          </span>
+                        </div>
+                      ) : null
+                    }
+                  />
+                )}
+
+                <div className="border-t border-white/[0.08] p-2.5">
+                  <div className="flex items-end gap-2">
+                    <textarea
+                      rows={1}
+                      value={dmDraft}
+                      onChange={(e) => setDmDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSendDm();
+                        }
+                      }}
+                      placeholder={`Nhắn cho ${selectedContact.name} với tư cách ${mcProfile.name} (${mcProfile.handle})...`}
+                      className="min-h-[42px] max-h-28 flex-1 resize-none rounded-xl bg-[#0d1524] px-3 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSendDm()}
+                      disabled={!dmDraft.trim() || dmSending}
+                      className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-sky-500/24 text-sky-100 ring-1 ring-inset ring-sky-400/35 hover:bg-sky-500/32 disabled:opacity-45"
+                      aria-label="Gửi tin nhắn riêng"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </>
+              );
+            })() : (
+              <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-slate-400">
+                <MessageSquare className="mb-2 h-7 w-7 text-slate-600" />
+                <p>Chọn một NPC bên trái để bắt đầu nhắn tin riêng.</p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: GROUP CHAT */}
+      {activeTab === 'groups' && (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-12 md:gap-6 lg:gap-8">
+          {/* Group list column */}
+          <div
+            className={`space-y-2.5 rounded-2xl bg-[#131d2f]/95 p-3 ring-1 ring-white/[0.08] md:col-span-5 ${
+              mobileGroupOpen && selectedGroup ? 'hidden md:block' : 'block'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-200">
+                Nhóm chat ({phone.groups.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setCreateGroupOpen((v) => !v)}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-sky-500/18 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/30 hover:bg-sky-500/26"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Tạo nhóm</span>
+              </button>
+            </div>
+
+            {createGroupOpen && (
+              <div className="space-y-2.5 rounded-xl bg-[#0d1524] p-3 ring-1 ring-white/[0.08]">
+                <div className="flex flex-wrap gap-1.5">
+                  {GROUP_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.name}
+                      type="button"
+                      onClick={() => {
+                        setNewGroupName(tpl.name);
+                        setNewGroupTopic(tpl.topic);
+                      }}
+                      className="min-h-[30px] rounded-lg bg-white/[0.06] px-2 text-[11px] text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.11]"
+                    >
+                      {tpl.name}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  placeholder="Tên nhóm (VD: Đoàn phim Khúc Tương Tư)"
+                  className="min-h-[38px] w-full rounded-lg bg-[#141e30] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={newGroupTopic}
+                  onChange={(e) => setNewGroupTopic(e.target.value)}
+                  placeholder="Chủ đề nhóm (tùy chọn)"
+                  className="min-h-[36px] w-full rounded-lg bg-[#141e30] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none"
+                />
+                <div className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-300">
+                    Chọn thành viên từ danh bạ save này:
+                  </span>
+                  {cleanContacts.length === 0 ? (
+                    <p className="text-[11px] text-amber-300">
+                      Chưa có NPC trong danh bạ. Hãy bấm “Đồng bộ NPC” ở trên.
+                    </p>
+                  ) : (
+                    <VirtualList
+                      items={cleanContacts}
+                      getItemKey={getContactKey}
+                      estimateItemHeight={estimateGroupPickerHeight}
+                      scrollMode="container"
+                      gap={4}
+                      overscanPx={120}
+                      fallbackViewportHeight={144}
+                      ariaLabel="Chọn thành viên tạo nhóm"
+                      className="max-h-36 overflow-y-auto overscroll-contain pr-1"
+                      renderItem={renderGroupPickerRow}
+                    />
+                  )}
+                </div>
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCreateGroupOpen(false)}
+                    className="min-h-[34px] rounded-lg px-2.5 text-xs text-slate-400"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCreateGroup}
+                    className="min-h-[34px] rounded-lg bg-sky-500/24 px-3 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/35"
+                  >
+                    Tạo nhóm
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {phone.groups.length === 0 ? (
+              <div className="rounded-xl bg-[#0d1524]/80 p-5 text-center ring-1 ring-white/[0.06]">
+                <p className="text-xs font-semibold text-slate-200">
+                  Chưa có nhóm chat nào
+                </p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Tạo nhóm đoàn phim, hậu trường hoặc hội bạn thân để nhiều NPC
+                  cùng tương tác theo tính cách.
+                </p>
+              </div>
+            ) : (
+              <VirtualList
+                items={phone.groups}
+                getItemKey={getGroupKey}
+                estimateItemHeight={estimateGroupRowHeight}
+                scrollMode="container"
+                gap={6}
+                overscanPx={180}
+                fallbackViewportHeight={400}
+                ariaLabel="Danh sách nhóm chat"
+                className="max-h-[400px] overflow-y-auto overscroll-contain pr-0.5"
+                renderItem={renderGroupRow}
+              />
+            )}
+          </div>
+
+          {/* Active Group Room */}
+          <div
+            className={`flex min-h-[420px] flex-col rounded-2xl bg-[#131d2f]/95 ring-1 ring-white/[0.08] md:col-span-7 ${
+              mobileGroupOpen && selectedGroup ? 'flex' : 'hidden md:flex'
+            }`}
+          >
+            {selectedGroup ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMobileGroupOpen(false)}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.06] text-slate-200 md:hidden"
+                      aria-label="Quay lại danh sách nhóm"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </button>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-bold text-slate-100">
+                        {selectedGroup.name}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-400">
+                        {selectedGroup.memberIds
+                          .map((id) => contactById.get(id)?.name)
+                          .filter(Boolean)
+                          .join(', ') || 'Chưa có thành viên'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedGroup.messages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const members = selectedGroup.memberIds
+                            .map((id) => contactById.get(id))
+                            .filter((c): c is ShowbizPhoneContact => Boolean(c));
+                          void handleSaveGroupMemory(
+                            selectedGroup,
+                            members,
+                            selectedGroup.messages,
+                            false,
+                          );
+                        }}
+                        disabled={groupMemorySaving}
+                        title="Lưu tóm tắt cuộc trò chuyện nhóm vào trí nhớ các NPC & Trí nhớ dài hạn"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-emerald-500/15 px-2.5 text-[11px] font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/30 hover:bg-emerald-500/24 disabled:opacity-45"
+                      >
+                        {groupMemorySaving ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Brain className="h-3.5 w-3.5" />
+                        )}
+                        <span>Lưu trí nhớ</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleSendGroupMessage(true)}
+                      disabled={groupSending}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white/[0.06] px-2.5 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.09] hover:bg-white/[0.11] disabled:opacity-45"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                      <span>Gợi chuyện nhóm</span>
+                    </button>
+                  </div>
+                </div>
+
+                {selectedGroup.messages.length === 0 ? (
+                  <div className="max-h-[380px] flex-1 overflow-y-auto p-3.5">
+                    <div className="py-10 text-center text-xs text-slate-400">
+                      Nhắn tin mở đầu hoặc bấm “Gợi chuyện nhóm” để các thành
+                      viên bắt đầu trao đổi.
+                    </div>
+                    {groupSending && (
+                      <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-400">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                        <span>Các thành viên đang nhắn trong nhóm...</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <VirtualList
+                    items={selectedGroup.messages}
+                    getItemKey={getMessageKey}
+                    estimateItemHeight={estimateGroupMsgHeight}
+                    scrollMode="container"
+                    gap={10}
+                    overscanPx={260}
+                    fallbackViewportHeight={380}
+                    autoScrollToBottomKey={`${selectedGroup.id}:${selectedGroup.messages.length}:${groupSending ? 1 : 0}`}
+                    ariaLabel={`Hội thoại nhóm ${selectedGroup.name}`}
+                    className="max-h-[380px] flex-1 overflow-y-auto overscroll-contain p-3.5"
+                    renderItem={renderGroupMsg}
+                    footer={
+                      groupSending ? (
+                        <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-400">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                          <span>Các thành viên đang nhắn trong nhóm...</span>
+                        </div>
+                      ) : null
+                    }
+                  />
+                )}
+
+                <div className="border-t border-white/[0.08] p-2.5">
+                  <div className="flex items-end gap-2">
+                    <textarea
+                      rows={1}
+                      value={groupDraft}
+                      onChange={(e) => setGroupDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSendGroupMessage(false);
+                        }
+                      }}
+                      placeholder={`Nhắn vào "${selectedGroup.name}" với tư cách ${mcProfile.name} (${mcProfile.handle})...`}
+                      className="min-h-[42px] max-h-28 flex-1 resize-none rounded-xl bg-[#0d1524] px-3 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSendGroupMessage(false)}
+                      disabled={!groupDraft.trim() || groupSending}
+                      className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-sky-500/24 text-sky-100 ring-1 ring-inset ring-sky-400/35 hover:bg-sky-500/32 disabled:opacity-45"
+                      aria-label="Gửi tin nhắn nhóm"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-slate-400">
+                <Users className="mb-2 h-7 w-7 text-slate-600" />
+                <p>Chọn hoặc tạo một nhóm chat bên trái.</p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: MXH (SOCIAL FEED) — Responsive 2-Pane Split on Dual-Screen / Tablet */}
+      {activeTab === 'social' && (
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12 lg:gap-8">
+          {/* Left Pane: MC Composer + Feed Controls + Ẩn/Hiện drama toggle */}
+          <div className="space-y-3 lg:sticky lg:top-4 lg:col-span-5">
+            {/* Feed Control Strip: Tải bảng tin MXH + Ẩn/Hiện drama */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#131d2f]/95 p-3 ring-1 ring-white/[0.08]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshNpcFeed()}
+                  disabled={socialBusy}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500/18 px-3 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/32 transition-colors hover:bg-sky-500/26 disabled:opacity-45 whitespace-nowrap"
+                >
+                  {socialBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-300" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                  )}
+                  <span>Tải bảng tin MXH</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={hideDrama}
+                  onClick={handleToggleHideDrama}
+                  title={
+                    hideDrama
+                      ? 'Đang ẩn bài drama/tin đồn — bấm để hiện lại toàn bộ bảng tin showbiz'
+                      : 'Đang hiện cả drama/tin đồn — bấm để ẩn drama và chỉ xem tin cốt truyện & đời sống'
+                  }
+                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                    hideDrama
+                      ? 'bg-emerald-500/18 text-emerald-100 ring-emerald-400/35 hover:bg-emerald-500/26'
+                      : 'bg-amber-500/14 text-amber-100 ring-amber-400/30 hover:bg-amber-500/22'
+                  }`}
+                >
+                  {hideDrama ? (
+                    <EyeOff className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                  ) : (
+                    <Flame className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  )}
+                  <span>{hideDrama ? 'Đang ẩn drama' : 'Hiện drama'}</span>
+                  {dramaPostCount > 0 && (
+                    <span
+                      className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] leading-none font-bold tabular-nums ${
+                        hideDrama
+                          ? 'bg-emerald-400/20 text-emerald-100'
+                          : 'bg-amber-400/20 text-amber-100'
+                      }`}
+                    >
+                      {dramaPostCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                {hideDrama
+                  ? `${visiblePosts.length}/${cleanPosts.length} bài tin thường`
+                  : `${cleanPosts.length} bài đăng`}
+              </span>
+            </div>
+
+            {/* MC Post Composer with Photo ("Đăng bài sống ảo") */}
+            <div className="space-y-2.5 rounded-2xl bg-[#131d2f]/95 p-3.5 ring-1 ring-white/[0.08]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <ContactAvatar
+                    name={mcProfile.name}
+                    avatarData={mcProfile.avatarData}
+                    size="sm"
+                    lazy={false}
+                  />
+                  <div className="min-w-0 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-slate-100">
+                        {mcProfile.name}
+                      </span>
+                      <span className="truncate text-slate-400">
+                        {mcProfile.handle}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] font-semibold tabular-nums">
+                      <span className="text-fuchsia-300">
+                        {formatCompactMediaCount(creatorStats.instaFollowers)} follow Insta
+                      </span>
+                      <span className="text-slate-600">·</span>
+                      <span className="text-rose-300">
+                        {formatCompactMediaCount(creatorStats.youtubeSubscribers)} sub YouTube
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <span className="shrink-0 text-[11px] font-medium text-slate-400">
+                  Đăng bài sống ảo
+                </span>
+              </div>
+
+              <textarea
+                ref={postComposerRef}
+                rows={3}
+                value={postDraft}
+                onChange={(e) => setPostDraft(e.target.value)}
+                onPaste={(e) => {
+                  const pastedFile = extractImageFileFromDataTransfer(
+                    e.clipboardData,
+                  );
+                  if (pastedFile) {
+                    e.preventDefault();
+                    void handleComposerImageFile(pastedFile);
+                  }
+                }}
+                placeholder="Đăng status hoặc dán/chọn ảnh sống ảo để fan, báo giải trí, nhãn hàng & NPC quen biết vào tương tác..."
+                className="w-full resize-none rounded-xl bg-[#0d1524] p-3 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.09] focus:outline-none focus:ring-sky-400/50"
+              />
+
+              {/* Attached Composer Photo Preview */}
+              {postImageDraft && (
+                <div className="space-y-2 rounded-xl bg-[#0d1524] p-2.5 ring-1 ring-white/[0.08]">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                    <span className="min-w-0 truncate font-semibold text-sky-200">
+                      Ảnh đính kèm bài viết{' '}
+                      {postImageMeta ? `(${postImageMeta})` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPostImageDraft('');
+                        setPostImageMeta('');
+                        setPostImageCaptionDraft('');
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-1 text-[11px] text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 whitespace-nowrap"
+                    >
+                      <X className="h-3 w-3 shrink-0" />
+                      <span>Gỡ ảnh</span>
+                    </button>
+                  </div>
+                  <ResolvedPostImage
+                    src={postImageDraft}
+                    keyHint="composer_preview"
+                    alt="Ảnh bài viết mới"
+                    lazy={false}
+                    className="max-h-56 w-full object-cover"
+                    onClick={(url) => setLightboxImageUrl(url)}
+                  />
+                  <input
+                    type="text"
+                    value={postImageCaptionDraft}
+                    onChange={(e) => setPostImageCaptionDraft(e.target.value)}
+                    placeholder="Mô tả ngắn ảnh (tùy chọn — giúp model không hỗ trợ vision vẫn nhận diện đúng cảnh ảnh)"
+                    className="min-h-[34px] w-full rounded-lg bg-[#141e30] px-2.5 text-[11px] text-slate-200 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.07] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => composerFileInputRef.current?.click()}
+                    disabled={uploadingImageScope === 'composer'}
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-white/[0.06] px-3 text-xs font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.09] hover:bg-white/[0.11] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {uploadingImageScope === 'composer' ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-300" />
+                    ) : (
+                      <ImagePlus className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                    )}
+                    <span>{postImageDraft ? 'Đổi ảnh' : 'Thêm ảnh'}</span>
+                  </button>
+                  <input
+                    type="text"
+                    value={postLocation}
+                    onChange={(e) => setPostLocation(e.target.value)}
+                    placeholder="Địa điểm (tùy chọn)"
+                    className="min-h-[40px] min-w-[110px] flex-1 rounded-xl bg-[#0d1524] px-2.5 text-xs text-slate-200 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={postHashtags}
+                    onChange={(e) => setPostHashtags(e.target.value)}
+                    placeholder="#hashtag (tùy chọn)"
+                    className="min-h-[40px] min-w-[110px] flex-1 rounded-xl bg-[#0d1524] px-2.5 text-xs text-slate-200 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.08] focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handlePublishMcPost()}
+                  disabled={(!postDraft.trim() && !postImageDraft) || socialBusy}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500/24 px-4 text-xs font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/35 hover:bg-sky-500/32 disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Send className="h-3.5 w-3.5 shrink-0" />
+                  <span>Đăng bài</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Pane: Feed Stream (single DOM instance — zero image duplication) */}
+          <div className="space-y-3 lg:col-span-7">
+            {hideDrama && hiddenDramaCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-500/[0.08] px-3.5 py-2.5 text-xs text-emerald-100 ring-1 ring-inset ring-emerald-400/25">
+                <div className="flex min-w-0 items-center gap-2">
+                  <EyeOff className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                  <span className="leading-snug">
+                    Đang ẩn{' '}
+                    <strong className="font-semibold tabular-nums">
+                      {hiddenDramaCount}
+                    </strong>{' '}
+                    bài drama/tin đồn showbiz để giữ bảng tin nhẹ nhàng.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleHideDrama}
+                  className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-emerald-500/18 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/35 hover:bg-emerald-500/28 whitespace-nowrap"
+                >
+                  <Eye className="h-3 w-3 shrink-0" />
+                  <span>Hiện drama</span>
+                </button>
+              </div>
+            )}
+
+            {visiblePosts.length === 0 ? (
+              <div className="rounded-2xl bg-[#131d2f]/80 p-6 text-center ring-1 ring-white/[0.07]">
+                <p className="text-xs font-semibold text-slate-200">
+                  {phone.posts.length === 0
+                    ? 'Bảng tin MXH của save này đang trống'
+                    : 'Không còn bài tin thường nào (toàn bộ bài hiện có thuộc nhóm drama)'}
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  {phone.posts.length === 0
+                    ? hideDrama
+                      ? `Bấm “Tải bảng tin MXH” để cập nhật tin cốt truyện, lịch trình & đời sống (không drama) — hoặc tự đăng bài sống ảo kèm ảnh của ${mcProfile.name}.`
+                      : `Bấm “Tải bảng tin MXH” để hóng tin giải trí, drama giới thượng lưu, lịch comeback từ idol, báo chí, paparazzi và NPC — hoặc tự đăng bài sống ảo kèm ảnh của ${mcProfile.name}.`
+                    : 'Bấm “Tải bảng tin MXH” để tạo thêm tin cốt truyện & đời sống, hoặc bấm “Hiện drama” để xem lại các bài đã ẩn.'}
+                </p>
+              </div>
+            ) : (
+              <VirtualList
+                items={visiblePosts}
+                getItemKey={getPostKey}
+                estimateItemHeight={estimatePostHeight}
+                scrollMode="window"
+                gap={12}
+                overscanPx={420}
+                fallbackViewportHeight={760}
+                ariaLabel="Bảng tin MXH Showbiz"
+                renderItem={renderSocialPost}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: VIDEO & TRENDING + UPLOAD MUSIC */}
+      {activeTab === 'video_music' && (
+        <ShowbizVideoMusicApp
+          state={state}
+          phone={phone}
+          onUpdatePhone={onUpdatePhone}
+          onBridgeToStory={onBridgeToStory}
+          onShowBanner={onShowBanner}
+        />
+      )}
+
+      {/* TAB 5: SHOWBIZ NEWS (DRAMA & ARTIST INTERVIEWS) */}
+      {activeTab === 'news' && (
+        <ShowbizNewsApp
+          state={state}
+          phone={phone}
+          onUpdatePhone={onUpdatePhone}
+          onBridgeToStory={onBridgeToStory}
+          onShowBanner={onShowBanner}
+        />
+      )}
+
+      {/* TAB 6: CHARTS & MARKET (BILLBOARD / MELON / STOCKS / CRYPTO) */}
+      {activeTab === 'charts_market' && (
+        <ShowbizChartsMarketApp
+          state={state}
+          phone={phone}
+          economy={economy}
+          onUpdateEconomy={handleUpdateEconomy}
+          onBridgeToStory={onBridgeToStory}
+          onShowBanner={onShowBanner}
+        />
+      )}
+
+      {/* TAB 7: BANK & BUSINESS VENTURES */}
+      {activeTab === 'bank_biz' && (
+        <ShowbizBankBusinessApp
+          state={state}
+          phone={phone}
+          economy={economy}
+          onUpdateEconomy={handleUpdateEconomy}
+          onBridgeToStory={onBridgeToStory}
+          onShowBanner={onShowBanner}
+        />
+      )}
+            </div>
+          </div>
+
+          {/* Slim Interactive iOS Home Indicator Bar (pinned at bottom of screen; tap to return Home) */}
+          <div className="flex shrink-0 items-center justify-center border-t border-white/[0.05] bg-[#060911] pb-2 pt-1.5">
+            {activeTab !== 'home' ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                aria-label="Quay về Màn hình chính iPhone"
+                title="Quay về Màn hình chính"
+                className="group flex min-h-[28px] items-center justify-center gap-2 rounded-full px-5 py-1 transition-colors hover:bg-white/[0.06]"
+              >
+                <Home className="h-3 w-3 text-slate-400 transition-colors group-hover:text-sky-300" />
+                <span className="ios-home-indicator h-[4px] w-[100px] rounded-full transition-colors group-hover:bg-sky-200/80 sm:w-[124px]" />
+              </button>
+            ) : (
+              <div
+                aria-hidden="true"
+                className="flex min-h-[20px] items-center justify-center"
+              >
+                <span className="ios-home-indicator h-[4px] w-[112px] rounded-full sm:w-[134px]" />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Fullscreen Lightbox for Zooming Showbiz Post Photos (kept outside overflow-hidden screen bezel) */}
+      {lightboxImageUrl && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-sm"
+          onClick={() => setLightboxImageUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImageUrl(null)}
+            className="absolute top-4 right-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+            aria-label="Đóng xem ảnh"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightboxImageUrl}
+            alt="Ảnh phóng to"
+            className="max-h-[88vh] max-w-[94vw] rounded-2xl object-contain shadow-2xl ring-1 ring-white/15"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </div>
+  );
+});
