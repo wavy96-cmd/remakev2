@@ -8,6 +8,7 @@ import type {
   ShowbizNewsArticle,
   ShowbizNewsCategory,
   ShowbizPhoneState,
+  ShowbizRegionId,
   ShowbizTrendingCategory,
   ShowbizTrendingItem,
   ShowbizYoutubeChannelEntry,
@@ -30,6 +31,7 @@ import {
   lookupKnownCelebrityProfile,
   normalizeCharacterKey,
 } from './characterUtils';
+import { formatCompactCountDot } from './currencyFormat';
 import {
   buildShowbizPhoneEffectiveState,
   buildShowbizProtectedMainKeys,
@@ -40,6 +42,16 @@ import {
   makeShowbizHandle,
   resolveShowbizPhoneRuntimeSummary,
 } from './showbizPhone';
+import {
+  analyzeReleaseLyrics,
+  buildRegionYoutubeTop100Seeds,
+  evaluateSubMilestoneStatus,
+  getShowbizRegionMeta,
+  isForeignCreatorForRegion,
+  normalizeStartingStats,
+  resolveShowbizRegion,
+  type SubMilestoneStatus,
+} from './showbizRegionEngine';
 import { formatStoryClock } from './storyClock';
 
 const SHOWBIZ_BOUNDARY_RULE =
@@ -63,12 +75,7 @@ const NEWS_GRADIENTS: Record<ShowbizNewsCategory, string> = {
 };
 
 export function formatCompactMediaCount(n?: number): string {
-  const num = typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
-  if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (num >= 10_000) return `${(num / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return String(num);
+  return formatCompactCountDot(n ?? 0);
 }
 
 export function getStoryClockCompactLabel(state: ArkState): string {
@@ -124,8 +131,13 @@ function buildCompactStoryContext(state: ArkState, phone: ShowbizPhoneState): st
     .map((m) => `- ${m.title}: ${m.content.slice(0, 120)}`)
     .join('\n');
 
+  const activeRegion = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(activeRegion);
+
   return [
     `THỜI GIAN TRONG GAME: ${clockLabel}`,
+    `KHU VỰC / THỊ TRƯỜNG ĐỊA LÝ BẮT BUỘC: ${regionMeta.label} (${regionMeta.shortLabel}) — ${regionMeta.description}`,
+    `TRUNG TÂM & TÒA SOẠN ĐÚNG KHU VỰC: Địa điểm: ${regionMeta.hubs.join(', ')} | Báo chí: ${regionMeta.mediaOutlets.join(', ')}`,
     `NHÂN VẬT CHÍNH (CHỦ ĐIỆN THOẠI): ${mc.name} (${mc.handle})${mc.hasCustomSocialIdentity ? ` [Tên thật trong truyện: ${mc.realName}]` : ''}${mc.role ? ` — ${mc.role}` : ''}`,
     `BỐI CẢNH: ${state.world?.name || 'Đô thị & Showbiz hiện đại'} — ${state.world?.setting?.slice(0, 220) || 'Giới giải trí hiện đại'}`,
     contactsLine ? `NHÂN VẬT / NPC TRONG SAVE: ${contactsLine}` : '',
@@ -451,8 +463,10 @@ export type ShowbizFameTierId =
 export interface MainShowbizFameAssessment {
   tier: ShowbizFameTierId;
   tierLabel: string;
+  activeRegion: ShowbizRegionId;
   instaFollowers: number;
   youtubeSubscribers: number;
+  spotifyMonthlyListeners: number;
   hasStoryViralMoment: boolean;
   canEnterTopTrending: boolean;
   maxMainTrendingRank: number;
@@ -562,29 +576,49 @@ export function evaluateMainShowbizFame(
       );
     });
 
-  // Ước lượng baseline ban đầu theo đúng xuất phát điểm trong save (chỉ dùng khi chưa có creatorStats lưu trước đó)
-  let baseInsta = Math.round(320 + jitter * 860); // 320..1,180 cho người mới / chưa nổi tiếng
-  let baseYt = Math.round(85 + jitter * 340); // 85..425 sub cho kênh mới lập
+  const activeRegion = resolveShowbizRegion(state, phone);
+  const startingStats = state.player?.startingStats
+    ? normalizeStartingStats(state.player.startingStats)
+    : null;
 
-  const knownReal = lookupRealWorldCelebrityFollowers(mc.name) || lookupRealWorldCelebrityFollowers(mc.realName);
-  if (knownReal && knownReal.followers > 0) {
-    baseInsta = knownReal.followers;
-    baseYt = Math.round(knownReal.followers * (0.28 + jitter * 0.14));
-  } else if (SUPERSTAR_CUE_RE.test(profileText)) {
-    baseInsta = Math.round(14_000_000 + jitter * 12_000_000);
-    baseYt = Math.round(5_800_000 + jitter * 6_200_000);
-  } else if (A_LIST_STAR_CUE_RE.test(profileText)) {
-    baseInsta = Math.round(1_800_000 + jitter * 2_400_000);
-    baseYt = Math.round(620_000 + jitter * 980_000);
-  } else if (ESTABLISHED_ARTIST_CUE_RE.test(profileText)) {
-    baseInsta = Math.round(240_000 + jitter * 360_000);
-    baseYt = Math.round(92_000 + jitter * 165_000);
-  } else if (RISING_ARTIST_CUE_RE.test(profileText)) {
-    baseInsta = Math.round(18_500 + jitter * 28_000);
-    baseYt = Math.round(4_800 + jitter * 11_500);
-  } else if (ESTABLISHED_ARTIST_CUE_RE.test(combinedNarrative) && mcMentionedInViralScene) {
-    baseInsta = Math.round(38_000 + jitter * 45_000);
-    baseYt = Math.round(12_000 + jitter * 18_000);
+  // Ước lượng baseline ban đầu theo đúng xuất phát điểm trong save
+  let baseInsta = Math.round(320 + jitter * 860);
+  let baseYt = Math.round(85 + jitter * 340);
+  let baseSpotify = Math.round(140 + jitter * 480);
+
+  if (startingStats) {
+    baseInsta = startingStats.instaFollowers ?? baseInsta;
+    baseYt = startingStats.youtubeSubscribers ?? baseYt;
+    baseSpotify = startingStats.spotifyMonthlyListeners ?? baseSpotify;
+  } else {
+    const knownReal =
+      lookupRealWorldCelebrityFollowers(mc.name) ||
+      lookupRealWorldCelebrityFollowers(mc.realName);
+    if (knownReal && knownReal.followers > 0) {
+      baseInsta = knownReal.followers;
+      baseYt = Math.round(knownReal.followers * (0.28 + jitter * 0.14));
+      baseSpotify = Math.round(knownReal.followers * (0.35 + jitter * 0.18));
+    } else if (SUPERSTAR_CUE_RE.test(profileText)) {
+      baseInsta = Math.round(14_000_000 + jitter * 12_000_000);
+      baseYt = Math.round(5_800_000 + jitter * 6_200_000);
+      baseSpotify = Math.round(18_000_000 + jitter * 16_000_000);
+    } else if (A_LIST_STAR_CUE_RE.test(profileText)) {
+      baseInsta = Math.round(1_800_000 + jitter * 2_400_000);
+      baseYt = Math.round(620_000 + jitter * 980_000);
+      baseSpotify = Math.round(2_400_000 + jitter * 2_800_000);
+    } else if (ESTABLISHED_ARTIST_CUE_RE.test(profileText)) {
+      baseInsta = Math.round(240_000 + jitter * 360_000);
+      baseYt = Math.round(92_000 + jitter * 165_000);
+      baseSpotify = Math.round(320_000 + jitter * 420_000);
+    } else if (RISING_ARTIST_CUE_RE.test(profileText)) {
+      baseInsta = Math.round(18_500 + jitter * 28_000);
+      baseYt = Math.round(4_800 + jitter * 11_500);
+      baseSpotify = Math.round(24_000 + jitter * 36_000);
+    } else if (ESTABLISHED_ARTIST_CUE_RE.test(combinedNarrative) && mcMentionedInViralScene) {
+      baseInsta = Math.round(38_000 + jitter * 45_000);
+      baseYt = Math.round(12_000 + jitter * 18_000);
+      baseSpotify = Math.round(48_000 + jitter * 52_000);
+    }
   }
 
   // Tính đóng góp tích lũy tự nhiên từ bài đăng MXH và sản phẩm âm nhạc thực tế của Main
@@ -592,27 +626,54 @@ export function evaluateMainShowbizFame(
   const totalMcPostLikes = mcPosts.reduce((sum, p) => sum + (p.likes || 0), 0);
   const mcReleases = phone.musicReleases || [];
   const totalReleaseViews = mcReleases.reduce((sum, r) => sum + (r.viewsCount || 0), 0);
+  const totalSpotifyStreams = mcReleases.reduce(
+    (sum, r) => sum + (r.spotifyStreams || 0),
+    0,
+  );
   const maxReleaseViews = mcReleases.reduce((mx, r) => Math.max(mx, r.viewsCount || 0), 0);
 
   const organicInstaFromActivity =
     Math.round(totalMcPostLikes * 0.35) + Math.round(totalReleaseViews * 0.012);
   const organicYtFromActivity =
     Math.round(totalReleaseViews * 0.018) + Math.round(totalMcPostLikes * 0.08);
+  const organicSpotifyFromActivity =
+    Math.round(totalSpotifyStreams * 0.14) + Math.round(totalReleaseViews * 0.035);
 
   const savedStats = phone.creatorStats;
+  const manualOverride = phone.manualStatsOverride;
+
   const instaFollowers =
     typeof savedStats?.instaFollowers === 'number' &&
     Number.isFinite(savedStats.instaFollowers) &&
-    savedStats.instaFollowers > 0
+    savedStats.instaFollowers >= 0 &&
+    (savedStats.lastSyncedAt ?? 0) > 0
       ? Math.round(savedStats.instaFollowers)
-      : Math.max(120, baseInsta + organicInstaFromActivity);
+      : typeof manualOverride?.instaFollowers === 'number' &&
+          Number.isFinite(manualOverride.instaFollowers)
+        ? Math.max(0, Math.round(manualOverride.instaFollowers))
+        : Math.max(0, baseInsta + organicInstaFromActivity);
 
   const youtubeSubscribers =
     typeof savedStats?.youtubeSubscribers === 'number' &&
     Number.isFinite(savedStats.youtubeSubscribers) &&
-    savedStats.youtubeSubscribers > 0
+    savedStats.youtubeSubscribers >= 0 &&
+    (savedStats.lastSyncedAt ?? 0) > 0
       ? Math.round(savedStats.youtubeSubscribers)
-      : Math.max(40, baseYt + organicYtFromActivity);
+      : typeof manualOverride?.youtubeSubscribers === 'number' &&
+          Number.isFinite(manualOverride.youtubeSubscribers)
+        ? Math.max(0, Math.round(manualOverride.youtubeSubscribers))
+        : Math.max(0, baseYt + organicYtFromActivity);
+
+  const spotifyMonthlyListeners =
+    typeof savedStats?.spotifyMonthlyListeners === 'number' &&
+    Number.isFinite(savedStats.spotifyMonthlyListeners) &&
+    savedStats.spotifyMonthlyListeners >= 0 &&
+    (savedStats.lastSyncedAt ?? 0) > 0
+      ? Math.round(savedStats.spotifyMonthlyListeners)
+      : typeof manualOverride?.spotifyMonthlyListeners === 'number' &&
+          Number.isFinite(manualOverride.spotifyMonthlyListeners)
+        ? Math.max(0, Math.round(manualOverride.spotifyMonthlyListeners))
+        : Math.max(0, baseSpotify + organicSpotifyFromActivity);
 
   const { tier, tierLabel } = getFameTierFromMetrics(
     instaFollowers,
@@ -620,13 +681,13 @@ export function evaluateMainShowbizFame(
   );
 
   // Chỉ được lên Top Trending khi thực sự đủ fame hoặc có biến cố viral rõ ràng / bài đạt ngưỡng viral
-  const hasRealViralTrack = maxReleaseViews >= 65_000;
+  const hasRealViralTrack = maxReleaseViews >= 85_000;
   const canEnterTopTrending =
     tier === 'superstar' ||
     tier === 'star' ||
     tier === 'established' ||
     hasRealViralTrack ||
-    (mcMentionedInViralScene && (instaFollowers >= 12_000 || youtubeSubscribers >= 4_500));
+    (mcMentionedInViralScene && (instaFollowers >= 25_000 || youtubeSubscribers >= 10_000));
 
   let maxMainTrendingRank = 10;
   let initialViewsRange: [number, number] = [280, 1_900];
@@ -700,15 +761,18 @@ export function evaluateMainShowbizFame(
       break;
   }
 
+  const regionMeta = getShowbizRegionMeta(activeRegion);
   const reason = canEnterTopTrending
-    ? `${mc.name} (${tierLabel}, ${formatCompactMediaCount(youtubeSubscribers)} sub YT · ${formatCompactMediaCount(instaFollowers)} follow IG) đã đủ độ phủ sóng để cạnh tranh trên Top Trending.`
-    : `${mc.name} hiện ở mức ${tierLabel} (${formatCompactMediaCount(youtubeSubscribers)} sub YT · ${formatCompactMediaCount(instaFollowers)} follow IG), chưa đủ sức viral để tự chen lên Top Trending nếu chưa có hit hoặc sự kiện bùng nổ.`;
+    ? `${mc.name} (${tierLabel} · ${regionMeta.shortLabel}, ${formatCompactMediaCount(youtubeSubscribers)} sub YT · ${formatCompactMediaCount(instaFollowers)} follow IG) đã đủ độ phủ sóng để cạnh tranh trên Top Trending.`
+    : `${mc.name} hiện ở mức ${tierLabel} (${regionMeta.shortLabel} · ${formatCompactMediaCount(youtubeSubscribers)} sub YT · ${formatCompactMediaCount(instaFollowers)} follow IG), chưa đủ sức viral để tự chen lên Top Trending nếu chưa có hit hoặc sự kiện bùng nổ.`;
 
   return {
     tier,
     tierLabel,
+    activeRegion,
     instaFollowers,
     youtubeSubscribers,
+    spotifyMonthlyListeners,
     hasStoryViralMoment: mcMentionedInViralScene,
     canEnterTopTrending,
     maxMainTrendingRank,
@@ -723,56 +787,37 @@ export function evaluateMainShowbizFame(
   };
 }
 
-/**
- * 20 kênh mẫu hiện đại phân tầng rõ rệt từ Tân binh (2.8K sub) tới Top toàn cầu (238M sub)
- * để tạo lộ trình leo tháp Sub YouTube bền vững trong từng save.
- */
-const YOUTUBE_LADDER_SEED_CHANNELS: ReadonlyArray<{
-  id: string;
-  name: string;
-  handle: string;
-  category: string;
-  subscribers: number;
-  instaFollowers: number;
-  verified: boolean;
-}> = [
-  { id: 'sb_yt_seed_01', name: 'HYBE LABELS', handle: '@hybelabels', category: 'Hãng đĩa · K-Pop', subscribers: 238_000_000, instaFollowers: 64_000_000, verified: true },
-  { id: 'sb_yt_seed_02', name: 'BLACKPINK Official', handle: '@blackpink', category: 'Global Girl Group', subscribers: 164_000_000, instaFollowers: 58_400_000, verified: true },
-  { id: 'sb_yt_seed_03', name: 'Taylor Swift', handle: '@taylorswift', category: 'Global Pop Icon', subscribers: 118_000_000, instaFollowers: 283_000_000, verified: true },
-  { id: 'sb_yt_seed_04', name: 'Justin Bieber', handle: '@justinbieber', category: 'Global Pop / R&B', subscribers: 86_200_000, instaFollowers: 294_000_000, verified: true },
-  { id: 'sb_yt_seed_05', name: 'The Weeknd', handle: '@theweeknd', category: 'R&B / Pop', subscribers: 58_600_000, instaFollowers: 77_000_000, verified: true },
-  { id: 'sb_yt_seed_06', name: 'Bruno Mars', handle: '@brunomars', category: 'Pop / Funk', subscribers: 39_800_000, instaFollowers: 38_500_000, verified: true },
-  { id: 'sb_yt_seed_07', name: 'Billie Eilish', handle: '@billieeilish', category: 'Alternative Pop', subscribers: 26_400_000, instaFollowers: 121_000_000, verified: true },
-  { id: 'sb_yt_seed_08', name: 'Sơn Tùng M-TP Official', handle: '@sontungmtp', category: 'V-Pop Icon', subscribers: 16_500_000, instaFollowers: 7_900_000, verified: true },
-  { id: 'sb_yt_seed_09', name: '88rising', handle: '@88rising', category: 'Âm nhạc Châu Á', subscribers: 9_800_000, instaFollowers: 3_400_000, verified: true },
-  { id: 'sb_yt_seed_10', name: 'Đen Vâu Official', handle: '@denvauofficial', category: 'Rap / Hip-Hop', subscribers: 5_200_000, instaFollowers: 2_400_000, verified: true },
-  { id: 'sb_yt_seed_11', name: 'SPACEPEAKERS Label', handle: '@spacespeakers', category: 'Hip-Hop / Producer', subscribers: 2_600_000, instaFollowers: 1_150_000, verified: true },
-  { id: 'sb_yt_seed_12', name: 'HIEUTHUHAI', handle: '@hieuthuhai', category: 'Rap / Pop', subscribers: 1_350_000, instaFollowers: 2_600_000, verified: true },
-  { id: 'sb_yt_seed_13', name: 'SOOBIN Official', handle: '@soobinofficial', category: 'R&B / Ballad', subscribers: 680_000, instaFollowers: 1_700_000, verified: true },
-  { id: 'sb_yt_seed_14', name: 'tlinh', handle: '@tlinh_official', category: 'R&B / Hip-Hop', subscribers: 320_000, instaFollowers: 1_400_000, verified: true },
-  { id: 'sb_yt_seed_15', name: 'Wren Evans', handle: '@wrenevans', category: 'Pop / Indie', subscribers: 145_000, instaFollowers: 680_000, verified: true },
-  { id: 'sb_yt_seed_16', name: 'Minh Khoa Mixing', handle: '@minhkhoamixing', category: 'Producer / Studio', subscribers: 68_000, instaFollowers: 42_000, verified: true },
-  { id: 'sb_yt_seed_17', name: 'Linh Chi Acoustic', handle: '@linhchiacoustic', category: 'Cover / Ballad', subscribers: 32_000, instaFollowers: 24_500, verified: false },
-  { id: 'sb_yt_seed_18', name: 'Neon Beat Lab', handle: '@neonbeatlab', category: 'Indie / Beatmaker', subscribers: 14_500, instaFollowers: 9_800, verified: false },
-  { id: 'sb_yt_seed_19', name: 'Hải Đăng Live Session', handle: '@haidangsession', category: 'Live Indie', subscribers: 6_400, instaFollowers: 4_900, verified: false },
-  { id: 'sb_yt_seed_20', name: 'Quỳnh Anh Vocal Room', handle: '@quynhanhvocal', category: 'Tân binh Vocal', subscribers: 2_800, instaFollowers: 3_100, verified: false },
-];
-
 export interface YoutubeLeaderboardSyncResult {
   creatorStats: ShowbizCreatorStats;
   leaderboard: ShowbizYoutubeChannelEntry[];
   mainEntry: ShowbizYoutubeChannelEntry;
-  /** Thứ hạng của Main trong Top 20 (1..20), hoặc null nếu Main chưa vượt qua mốc #20 */
+  /** Thứ hạng của Main trong Top 100 (1..100), hoặc null nếu Main chưa vượt qua mốc #100 */
+  mainRankInTop100: number | null;
+  /** Giữ tương thích ngược: thứ hạng nếu Main nằm trong Top 20, ngược lại null */
   mainRankInTop20: number | null;
-  /** Kênh mục tiêu kế tiếp cần vượt mặt để leo hạng */
+  /** Trạng thái cột mốc thực tế của Main ("Hạng #X/100" | "Mục tiêu triệu sub" | "Mục tiêu Top 100") */
+  mainMilestone: SubMilestoneStatus;
+  /** Các NPC truyện / nghệ sĩ / streamer trong save chưa đủ chỉ số vào Top 100 — hiển thị "Mục tiêu triệu sub" thay vì thứ hạng ảo */
+  unrankedStoryChannels: Array<
+    ShowbizYoutubeChannelEntry & { milestone: SubMilestoneStatus }
+  >;
+  /** Số kênh ngoại lai lạc khu vực đã bị tự động lọc bỏ khi tái cấu trúc BXH */
+  removedForeignCount: number;
+  /** Ngưỡng sub thực tế của kênh hạng #100 để lọt vào bảng */
+  youtubeTop100CutoffSubs: number;
+  /** Khu vực/thị trường đang áp dụng */
+  region: ShowbizRegionId;
+  /** Kênh mục tiêu kế tiếp cần vượt mặt để leo hạng (hoặc #100 nếu đang Ngoài Top 100) */
   nextTargetChannel: ShowbizYoutubeChannelEntry | null;
   subsNeededForNextRank: number;
   updatedAt: number;
 }
 
 /**
- * Đồng bộ chỉ số Follow Insta / Sub YouTube của Main và dựng BXH 20 kênh leo tháp Sub YouTube
- * bền vững theo từng save (kết hợp kênh đã lưu, nghệ sĩ/NPC thật trong save và 20 mốc leo tháp).
+ * Đồng bộ chỉ số Follow Insta / Sub YouTube / Spotify Monthly Listeners của Main và dựng
+ * BXH YouTube 1–100 chuẩn theo môi trường / khu vực địa lý (đa dạng nghệ sĩ, nhãn đĩa,
+ * vlogger, streamer, podcast) — tự động lọc sạch kênh ngoại lai lạc khu vực và TUYỆT ĐỐI
+ * KHÔNG gán thứ hạng ảo cho Main hay NPC chưa đủ chỉ số (hiển thị "Mục tiêu triệu sub").
  */
 export function syncYoutubeSubLeaderboard(
   state: ArkState,
@@ -780,12 +825,16 @@ export function syncYoutubeSubLeaderboard(
   options?: {
     youtubeDelta?: number;
     instaDelta?: number;
+    spotifyDelta?: number;
     nudgeRivals?: boolean;
+    forceRebuildRegion?: boolean;
   },
 ): YoutubeLeaderboardSyncResult {
   const mc = getShowbizMcProfile(state);
   const now = Date.now();
-  const fame = evaluateMainShowbizFame(state, phone);
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+  const fame = evaluateMainShowbizFame(state, { ...phone, activeRegion: region });
   const protectedMainKeys = buildShowbizProtectedMainKeys(state);
   const extraWorkTitleKeys = buildShowbizWorkTitleKeys(phone);
 
@@ -797,10 +846,289 @@ export function syncYoutubeSubLeaderboard(
     typeof options?.instaDelta === 'number' && Number.isFinite(options.instaDelta)
       ? Math.round(options.instaDelta)
       : 0;
+  const spDelta =
+    typeof options?.spotifyDelta === 'number' && Number.isFinite(options.spotifyDelta)
+      ? Math.round(options.spotifyDelta)
+      : 0;
 
   const nextYtSubs = Math.max(0, fame.youtubeSubscribers + ytDelta);
   const nextInstaFollowers = Math.max(0, fame.instaFollowers + igDelta);
+  const nextSpotifyListeners = Math.max(0, fame.spotifyMonthlyListeners + spDelta);
   const { tierLabel } = getFameTierFromMetrics(nextInstaFollowers, nextYtSubs);
+
+  const prevBoard = Array.isArray(phone.youtubeSubLeaderboard)
+    ? phone.youtubeSubLeaderboard
+    : [];
+  let removedForeignCount = 0;
+
+  const prevHasForeign = prevBoard.some(
+    (r) =>
+      !r.isMain &&
+      (isForeignCreatorForRegion(`${r.name} ${r.handle} ${r.category || ''}`, region) ||
+        (r.region && r.region !== region)),
+  );
+  const prevBoardMatchesRegion =
+    !options?.forceRebuildRegion &&
+    !prevHasForeign &&
+    prevBoard.length >= 95 &&
+    prevBoard.every((r) => !r.region || r.region === region) &&
+    prevBoard.some((r) => r.region === region);
+
+  if (prevHasForeign) {
+    removedForeignCount += prevBoard.filter(
+      (r) =>
+        !r.isMain &&
+        (isForeignCreatorForRegion(`${r.name} ${r.handle} ${r.category || ''}`, region) ||
+          (r.region && r.region !== region)),
+    ).length;
+  }
+
+  const prevRankByKey = new Map<string, number>();
+  for (const row of prevBoard) {
+    const k = normalizeCharacterKey(row.isMain ? '__MAIN__' : row.name);
+    if (k) prevRankByKey.set(k, row.rank);
+  }
+
+  const channelMap = new Map<string, ShowbizYoutubeChannelEntry>();
+
+  // 1. Giữ lại dữ liệu biến động sub của các kênh hợp khu vực nếu bảng cũ đã sạch & khớp vùng
+  if (prevBoardMatchesRegion) {
+    for (const row of prevBoard) {
+      if (row.isMain) continue;
+      if (
+        isForeignCreatorForRegion(`${row.name} ${row.handle} ${row.category || ''}`, region)
+      ) {
+        removedForeignCount += 1;
+        continue;
+      }
+      if (
+        isShowbizStrictNonRealPersonName(row.name, {
+          protectedKeys: protectedMainKeys,
+          extraWorkTitleKeys,
+          allowMediaOrFanAccount: true,
+        })
+      ) {
+        continue;
+      }
+      const key = normalizeCharacterKey(row.name);
+      if (!key) continue;
+      const nudge = options?.nudgeRivals
+        ? Math.round(
+            row.subscribers *
+              (((stableSeedFromText(`${row.id}_${now}`) % 7) - 2) * 0.002),
+          )
+        : 0;
+      const nextSubs = Math.max(50_000, row.subscribers + nudge);
+      channelMap.set(key, {
+        ...row,
+        region,
+        subscribers: nextSubs,
+        ...(nudge !== 0 ? { subDelta: nudge } : {}),
+        tierLabel: getYoutubeTierLabel(nextSubs),
+      });
+    }
+  }
+
+  // 2. Nạp 100 kênh chuẩn theo đúng khu vực địa lý (đa dạng nghệ sĩ, nhãn đĩa, streamer, vlogger, podcast)
+  const regionSeeds = buildRegionYoutubeTop100Seeds(region);
+  for (const seedCh of regionSeeds) {
+    const key = normalizeCharacterKey(seedCh.name);
+    if (!key || channelMap.has(key)) continue;
+    channelMap.set(key, {
+      ...seedCh,
+      prevRank: prevRankByKey.get(key),
+      region,
+      tierLabel: getYoutubeTierLabel(seedCh.subscribers),
+    });
+  }
+
+  // 3. Xử lý các NPC trong save:
+  // - Tự động lọc nghệ sĩ ngoại lai không thuộc khu vực bối cảnh khỏi BXH công cộng.
+  // - Nếu đủ ngưỡng sub #100 -> xếp hạng công bằng trong Top 100.
+  // - Nếu chưa đủ ngưỡng -> KHÔNG gán thứ hạng ảo, đưa vào danh sách unrankedStoryChannels với trạng thái "Mục tiêu triệu sub".
+  const seedCutoff =
+    regionSeeds[regionSeeds.length - 1]?.subscribers ||
+    regionMeta.youtubeTop100CutoffSubs;
+  const unrankedStoryMap = new Map<
+    string,
+    ShowbizYoutubeChannelEntry & { milestone: SubMilestoneStatus }
+  >();
+  const mcKey = normalizeCharacterKey(mc.realName || mc.name);
+  const mcDisplayKey = normalizeCharacterKey(mc.name);
+
+  for (const c of phone.contacts || []) {
+    if (c.contactChannel === 'fan' || c.contactChannel === 'stranger') continue;
+    if (
+      isShowbizStrictNonRealPersonName(c.name, {
+        protectedKeys: protectedMainKeys,
+        extraWorkTitleKeys,
+        allowMediaOrFanAccount: false,
+      })
+    ) {
+      continue;
+    }
+    const key = normalizeCharacterKey(c.name);
+    if (!key || key === mcKey || key === mcDisplayKey) continue;
+    const isForeignNpc = isForeignCreatorForRegion(
+      `${c.name} ${c.handle || ''} ${c.role || ''}`,
+      region,
+    );
+    if (isForeignNpc) {
+      removedForeignCount += 1;
+      continue;
+    }
+
+    const realCeleb = lookupKnownCelebrityProfile(c.name);
+    const contactFollowers = c.followers || 0;
+    const estSubs = Math.round(
+      (contactFollowers || 0) * (0.34 + ((stableSeedFromText(c.name) % 20) / 100)),
+    );
+    const roleLower = `${c.role || ''} ${realCeleb?.role || ''}`.toLowerCase();
+    const inferredCreatorType: ShowbizYoutubeChannelEntry['creatorType'] =
+      /(streamer|twitch|kick|gaming|live)/i.test(roleLower)
+        ? 'streamer'
+        : /(vlog|youtuber|creator|tiktok|influencer)/i.test(roleLower)
+          ? 'vlogger'
+          : /(podcast|host|mc|phỏng vấn|báo)/i.test(roleLower)
+            ? 'podcast'
+            : /(label|hãng đĩa|công ty|ent|agency)/i.test(roleLower)
+              ? 'label'
+              : 'artist';
+
+    if (estSubs >= seedCutoff) {
+      const existing = channelMap.get(key);
+      channelMap.set(key, {
+        id: existing?.id || `sb_yt_npc_${c.id}`,
+        rank: existing?.rank || 100,
+        prevRank: prevRankByKey.get(key),
+        name: c.name,
+        handle: c.handle || makeShowbizHandle(c.name),
+        category: c.role || realCeleb?.role || 'Nghệ sĩ / Creator',
+        creatorType: existing?.creatorType || inferredCreatorType,
+        region,
+        subscribers: Math.max(existing?.subscribers || 0, estSubs),
+        subDelta: existing?.subDelta,
+        instaFollowers: contactFollowers || existing?.instaFollowers,
+        isMain: false,
+        isStoryNpc: true,
+        verified: true,
+        tierLabel: getYoutubeTierLabel(Math.max(existing?.subscribers || 0, estSubs)),
+        avatarData: c.avatarData || existing?.avatarData,
+      });
+    } else if (
+      estSubs >= 500 ||
+      /(idol|ca sĩ|singer|rapper|producer|nhạc sĩ|nghệ sĩ|artist|streamer|youtuber|vlogger|dj|band|diễn viên|actor|model|creator)/i.test(
+        roleLower,
+      )
+    ) {
+      const npcMilestone = evaluateSubMilestoneStatus(estSubs, seedCutoff, null);
+      unrankedStoryMap.set(key, {
+        id: `sb_yt_story_${c.id}`,
+        rank: 0,
+        name: c.name,
+        handle: c.handle || makeShowbizHandle(c.name),
+        category: c.role || realCeleb?.role || 'Creator / Nghệ sĩ trong truyện',
+        creatorType: inferredCreatorType,
+        region,
+        subscribers: Math.max(0, estSubs),
+        instaFollowers: contactFollowers,
+        isMain: false,
+        isStoryNpc: true,
+        verified: estSubs >= 100_000 || contactFollowers >= 250_000,
+        tierLabel: npcMilestone.badgeLabel,
+        avatarData: c.avatarData,
+        milestone: npcMilestone,
+      });
+    }
+  }
+
+  // Sắp xếp toàn bộ 100 kênh đối thủ thực tế
+  const top100Rivals = Array.from(channelMap.values())
+    .sort((a, b) => b.subscribers - a.subscribers)
+    .slice(0, 100);
+
+  const actualCutoffSubs =
+    top100Rivals[top100Rivals.length - 1]?.subscribers ||
+    regionMeta.youtubeTop100CutoffSubs;
+
+  // Cập nhật lại milestone với actualCutoffSubs chính xác cho unrankedStoryChannels
+  const unrankedStoryChannels = Array.from(unrankedStoryMap.values())
+    .filter((ch) => !top100Rivals.some((r) => normalizeCharacterKey(r.name) === normalizeCharacterKey(ch.name)))
+    .map((ch) => {
+      const milestone = evaluateSubMilestoneStatus(
+        ch.subscribers,
+        actualCutoffSubs,
+        null,
+      );
+      return {
+        ...ch,
+        tierLabel: milestone.badgeLabel,
+        milestone,
+      };
+    })
+    .sort((a, b) => b.subscribers - a.subscribers)
+    .slice(0, 16);
+
+  const mainEntryBase: ShowbizYoutubeChannelEntry = {
+    id: 'sb_yt_main',
+    rank: 0,
+    prevRank: prevRankByKey.get('__main__'),
+    name: mc.name,
+    handle: mc.handle,
+    category: mc.role || tierLabel,
+    creatorType: 'artist',
+    region,
+    subscribers: nextYtSubs,
+    ...(ytDelta !== 0 ? { subDelta: ytDelta } : {}),
+    instaFollowers: nextInstaFollowers,
+    isMain: true,
+    isStoryNpc: false,
+    verified: nextYtSubs >= 100_000 || nextInstaFollowers >= 250_000,
+    tierLabel: getYoutubeTierLabel(nextYtSubs),
+    avatarData: mc.avatarData,
+  };
+
+  // CHỐNG ƯU TIÊN MAIN: Main CHỈ được xuất hiện trong BXH 1–100 nếu nextYtSubs >= actualCutoffSubs
+  const qualifiesForTop100 = nextYtSubs >= actualCutoffSubs;
+  const combinedPool = qualifiesForTop100
+    ? [...top100Rivals, mainEntryBase]
+    : [...top100Rivals];
+
+  const leaderboard = combinedPool
+    .sort((a, b) => {
+      if (b.subscribers !== a.subscribers) return b.subscribers - a.subscribers;
+      return a.isMain ? -1 : b.isMain ? 1 : 0;
+    })
+    .slice(0, 100)
+    .map((entry, idx) => ({
+      ...entry,
+      rank: idx + 1,
+    }));
+
+  const mainInTop100 = leaderboard.find((e) => e.isMain) || null;
+  const mainRankInTop100 = mainInTop100 ? mainInTop100.rank : null;
+  const mainMilestone = evaluateSubMilestoneStatus(
+    nextYtSubs,
+    actualCutoffSubs,
+    mainRankInTop100,
+  );
+  const mainEntry: ShowbizYoutubeChannelEntry = mainInTop100 || {
+    ...mainEntryBase,
+    tierLabel: mainMilestone.badgeLabel,
+  };
+
+  let nextTargetChannel: ShowbizYoutubeChannelEntry | null = null;
+  if (mainInTop100) {
+    if (mainInTop100.rank > 1) {
+      nextTargetChannel = leaderboard[mainInTop100.rank - 2] || null;
+    }
+  } else {
+    nextTargetChannel = leaderboard[leaderboard.length - 1] || null;
+  }
+
+  const subsNeededForNextRank = nextTargetChannel
+    ? Math.max(0, nextTargetChannel.subscribers - nextYtSubs + 1)
+    : 0;
 
   const creatorStats: ShowbizCreatorStats = {
     instaFollowers: nextInstaFollowers,
@@ -815,195 +1143,30 @@ export function syncYoutubeSubLeaderboard(
       : phone.creatorStats?.youtubeDelta
         ? { youtubeDelta: phone.creatorStats.youtubeDelta }
         : {}),
+    spotifyMonthlyListeners: nextSpotifyListeners,
+    spotifyTotalStreams: (phone.musicReleases || []).reduce(
+      (sum, r) => sum + (r.spotifyStreams || 0),
+      0,
+    ),
+    mainYoutubeRankInTop100: mainRankInTop100,
+    youtubeTop100CutoffSubs: actualCutoffSubs,
+    activeRegion: region,
     fameTierLabel: tierLabel,
     lastSyncedAt: now,
   };
-
-  const prevBoard = Array.isArray(phone.youtubeSubLeaderboard)
-    ? phone.youtubeSubLeaderboard
-    : [];
-  const prevRankByKey = new Map<string, number>();
-  for (const row of prevBoard) {
-    const k = normalizeCharacterKey(row.isMain ? '__MAIN__' : row.name);
-    if (k) prevRankByKey.set(k, row.rank);
-  }
-
-  const channelMap = new Map<string, ShowbizYoutubeChannelEntry>();
-
-  // 1. Nạp lại các kênh không phải Main đã lưu sẵn trong save (lọc sạch tên rác nếu có từ save cũ)
-  for (const row of prevBoard) {
-    if (row.isMain) continue;
-    if (
-      isShowbizStrictNonRealPersonName(row.name, {
-        protectedKeys: protectedMainKeys,
-        extraWorkTitleKeys,
-        allowMediaOrFanAccount: true,
-      })
-    ) {
-      continue;
-    }
-    const key = normalizeCharacterKey(row.name);
-    if (!key) continue;
-    const nudge = options?.nudgeRivals
-      ? Math.round(
-          row.subscribers *
-            (((stableSeedFromText(`${row.id}_${now}`) % 7) - 2) * 0.0025),
-        )
-      : 0;
-    const nextSubs = Math.max(1_000, row.subscribers + nudge);
-    channelMap.set(key, {
-      ...row,
-      subscribers: nextSubs,
-      ...(nudge !== 0 ? { subDelta: nudge } : {}),
-      tierLabel: getYoutubeTierLabel(nextSubs),
-    });
-  }
-
-  // 2. Bổ sung các NPC nổi tiếng / ca sĩ / nghệ sĩ thật trong danh bạ save hiện tại
-  for (const c of phone.contacts || []) {
-    if (c.contactChannel === 'fan' || c.contactChannel === 'stranger') continue;
-    if (
-      isShowbizStrictNonRealPersonName(c.name, {
-        protectedKeys: protectedMainKeys,
-        extraWorkTitleKeys,
-        allowMediaOrFanAccount: false,
-      })
-    ) {
-      continue;
-    }
-    const key = normalizeCharacterKey(c.name);
-    if (!key) continue;
-    const realCeleb = lookupKnownCelebrityProfile(c.name);
-    const contactFollowers = c.followers || 0;
-    if (!realCeleb && !c.verified && contactFollowers < 15_000) continue;
-
-    const existing = channelMap.get(key);
-    const estSubs =
-      existing?.subscribers ??
-      Math.max(
-        3_500,
-        Math.round(
-          (contactFollowers || 45_000) *
-            (0.32 + ((stableSeedFromText(c.name) % 24) / 100)),
-        ),
-      );
-
-    channelMap.set(key, {
-      id: existing?.id || `sb_yt_npc_${c.id}`,
-      rank: existing?.rank || 20,
-      prevRank: prevRankByKey.get(key),
-      name: c.name,
-      handle: c.handle || makeShowbizHandle(c.name),
-      category: c.role || realCeleb?.role || 'Nghệ sĩ Showbiz',
-      subscribers: estSubs,
-      subDelta: existing?.subDelta,
-      instaFollowers: contactFollowers || existing?.instaFollowers,
-      isMain: false,
-      isStoryNpc: true,
-      verified: Boolean(c.verified || estSubs >= 100_000),
-      tierLabel: getYoutubeTierLabel(estSubs),
-      avatarData: c.avatarData || existing?.avatarData,
-    });
-  }
-
-  // 3. Lấp đầy bằng 20 mốc leo tháp chuẩn nếu bảng chưa đủ 20 đối thủ phân tầng
-  for (const seedCh of YOUTUBE_LADDER_SEED_CHANNELS) {
-    const key = normalizeCharacterKey(seedCh.name);
-    if (!key || channelMap.has(key)) continue;
-    channelMap.set(key, {
-      id: seedCh.id,
-      rank: 20,
-      prevRank: prevRankByKey.get(key),
-      name: seedCh.name,
-      handle: seedCh.handle,
-      category: seedCh.category,
-      subscribers: seedCh.subscribers,
-      instaFollowers: seedCh.instaFollowers,
-      isMain: false,
-      isStoryNpc: false,
-      verified: seedCh.verified,
-      tierLabel: getYoutubeTierLabel(seedCh.subscribers),
-    });
-  }
-
-  // Chọn 20 kênh đối thủ phân tầng đều (ưu tiên giữ Story NPC + đủ các mốc tháp)
-  const allRivals = Array.from(channelMap.values()).sort(
-    (a, b) => b.subscribers - a.subscribers,
-  );
-  // Giữ tối đa 20 đối thủ (hoặc 19 khi Main lọt vào Top 20)
-  let selectedRivals = allRivals;
-  if (allRivals.length > 20) {
-    const storyNpcs = allRivals.filter((r) => r.isStoryNpc);
-    const others = allRivals.filter((r) => !r.isStoryNpc);
-    const needed = Math.max(0, 20 - storyNpcs.length);
-    // Lấy trải đều từ thấp tới cao trong danh sách others để giữ nguyên bậc thang leo tháp
-    const pickedOthers: ShowbizYoutubeChannelEntry[] = [];
-    if (needed > 0 && others.length > 0) {
-      const step = others.length / needed;
-      for (let i = 0; i < needed; i++) {
-        const idx = Math.min(others.length - 1, Math.floor(i * step));
-        if (!pickedOthers.includes(others[idx])) {
-          pickedOthers.push(others[idx]);
-        }
-      }
-      for (const ch of others) {
-        if (pickedOthers.length >= needed) break;
-        if (!pickedOthers.includes(ch)) pickedOthers.push(ch);
-      }
-    }
-    selectedRivals = [...storyNpcs, ...pickedOthers].slice(0, 20);
-  }
-
-  const mainEntryBase: ShowbizYoutubeChannelEntry = {
-    id: 'sb_yt_main',
-    rank: 21,
-    prevRank: prevRankByKey.get('__main__'),
-    name: mc.name,
-    handle: mc.handle,
-    category: mc.role || tierLabel,
-    subscribers: nextYtSubs,
-    ...(ytDelta !== 0 ? { subDelta: ytDelta } : {}),
-    instaFollowers: nextInstaFollowers,
-    isMain: true,
-    isStoryNpc: false,
-    verified: nextYtSubs >= 100_000 || nextInstaFollowers >= 250_000,
-    tierLabel: getYoutubeTierLabel(nextYtSubs),
-    avatarData: mc.avatarData,
-  };
-
-  const combinedRanked = [...selectedRivals, mainEntryBase]
-    .sort((a, b) => {
-      if (b.subscribers !== a.subscribers) return b.subscribers - a.subscribers;
-      return a.isMain ? -1 : b.isMain ? 1 : 0;
-    })
-    .map((entry, idx) => ({
-      ...entry,
-      rank: idx + 1,
-    }));
-
-  const leaderboard = combinedRanked.slice(0, 20);
-  const mainInTop20 = leaderboard.find((e) => e.isMain) || null;
-  const mainEntry =
-    mainInTop20 || combinedRanked.find((e) => e.isMain) || mainEntryBase;
-
-  let nextTargetChannel: ShowbizYoutubeChannelEntry | null = null;
-  if (mainInTop20) {
-    if (mainInTop20.rank > 1) {
-      nextTargetChannel = leaderboard[mainInTop20.rank - 2] || null;
-    }
-  } else {
-    nextTargetChannel = leaderboard[leaderboard.length - 1] || null;
-  }
-
-  const subsNeededForNextRank = nextTargetChannel
-    ? Math.max(0, nextTargetChannel.subscribers - nextYtSubs + 1)
-    : 0;
 
   return {
     creatorStats,
     leaderboard,
     mainEntry,
-    mainRankInTop20: mainInTop20 ? mainInTop20.rank : null,
+    mainRankInTop100,
+    mainRankInTop20:
+      mainRankInTop100 !== null && mainRankInTop100 <= 20 ? mainRankInTop100 : null,
+    mainMilestone,
+    unrankedStoryChannels,
+    removedForeignCount,
+    youtubeTop100CutoffSubs: actualCutoffSubs,
+    region,
     nextTargetChannel,
     subsNeededForNextRank,
     updatedAt: now,
@@ -1187,23 +1350,423 @@ function buildFallbackTrendingVideos(
     .sort((a, b) => (b.followers || 0) - (a.followers || 0))
     .slice(0, 3);
 
-  const marketVideos: Array<{
-    title: string;
-    channelName: string;
-    channelHandle: string;
-    category: ShowbizTrendingCategory;
-    duration: string;
-    views: number;
-    subs: number;
-    insta: number;
-    summary: string;
-    reason: string;
-    hint: string;
-  }> = [
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+
+  const regionalFallbackTemplates: Record<
+    ShowbizRegionId,
+    Array<{
+      title: string;
+      channelName: string;
+      channelHandle: string;
+      category: ShowbizTrendingCategory;
+      duration: string;
+      views: number;
+      subs: number;
+      insta: number;
+      summary: string;
+      reason: string;
+      hint: string;
+    }>
+  > = {
+    us_west_global: [
+      {
+        title: `Kendrick Lamar — Live from Inglewood Kia Forum (4K Uncut Performance)`,
+        channelName: 'Kendrick Lamar',
+        channelHandle: '@kendricklamar',
+        category: 'stage',
+        duration: '6:14',
+        views: 4_820_000,
+        subs: 19_400_000,
+        insta: 18_700_000,
+        summary: 'Đêm diễn cháy vé tại Los Angeles với bản phối live West Coast khiến toàn bộ khán đài bùng nổ.',
+        reason: 'Tâm điểm âm nhạc Bờ Tây và dẫn đầu lượt tìm kiếm trên YouTube US.',
+        hint: 'Kendrick Lamar',
+      },
+      {
+        title: `IShowSpeed — CRAZY Hollywood Blvd IRL Stream Highlights w/ Surprise Guests`,
+        channelName: 'IShowSpeed',
+        channelHandle: '@ishowspeed',
+        category: 'variety',
+        duration: '22:48',
+        views: 3_640_000,
+        subs: 38_500_000,
+        insta: 34_200_000,
+        summary: 'Buổi IRL stream giữa lòng Hollywood kéo theo hàng nghìn fan vây kín đại lộ danh vọng.',
+        reason: 'Clip cắt từ buổi livestream đạt hàng triệu lượt xem chỉ sau nửa ngày.',
+        hint: 'IShowSpeed',
+      },
+      {
+        title: `Kai Cenat — 24h LA Penthouse Stream Recap ft. West Coast Producers`,
+        channelName: 'Kai Cenat Live',
+        channelHandle: '@kaicenatlive',
+        category: 'vlog',
+        duration: '28:15',
+        views: 2_910_000,
+        subs: 14_800_000,
+        insta: 13_400_000,
+        summary: 'Kai Cenat tụ họp cùng các producer và khách mời tại biệt thự đồi Hollywood thử beat xuyên đêm.',
+        reason: 'Cộng đồng streamer & hip-hop Bờ Tây chia sẻ rầm rộ trên X và TikTok.',
+        hint: 'Kai Cenat',
+      },
+      {
+        title: `Billie Eilish & FINNEAS — Inside Our LA Home Studio (Acoustic Session)`,
+        channelName: 'Billie Eilish',
+        channelHandle: '@billieeilish',
+        category: 'music',
+        duration: '11:32',
+        views: 2_480_000,
+        subs: 54_200_000,
+        insta: 121_000_000,
+        summary: 'Hai anh em tiết lộ quy trình thu âm analog tối giản ngay tại phòng thu ở Los Angeles.',
+        reason: 'Lượng người hâm mộ toàn cầu tương tác mạnh ngay giờ đầu phát sóng.',
+        hint: 'Billie Eilish',
+      },
+      {
+        title: `Sabrina Carpenter — Sunset Blvd Pop-Up Show & Backstage Diary`,
+        channelName: 'Sabrina Carpenter',
+        channelHandle: '@sabrinacarpenter',
+        category: 'stage',
+        duration: '8:45',
+        views: 1_960_000,
+        subs: 11_200_000,
+        insta: 45_000_000,
+        summary: 'Buổi diễn pop-up bất ngờ tại Sunset Strip cùng hậu trường chuẩn bị cho tour Bắc Mỹ.',
+        reason: 'Chuỗi ca khúc Pop giữ nhịp ổn định trên Billboard & Spotify US.',
+        hint: 'Sabrina Carpenter',
+      },
+    ],
+    us_east_global: [
+      {
+        title: `Taylor Swift — Electric Lady Studios NYC Late-Night Acoustic Film`,
+        channelName: 'Taylor Swift',
+        channelHandle: '@taylorswift',
+        category: 'music',
+        duration: '9:18',
+        views: 5_240_000,
+        subs: 61_500_000,
+        insta: 283_000_000,
+        summary: 'Thước phim hậu trường thu âm đêm muộn tại phòng thu huyền thoại ở Greenwich Village, New York.',
+        reason: 'Tạo làn sóng bàn luận mạnh mẽ trên toàn cầu ngay khi lên sóng.',
+        hint: 'Taylor Swift',
+      },
+      {
+        title: `Kai Cenat — Times Square Pop-Up & Brooklyn Studio Marathon`,
+        channelName: 'Kai Cenat Live',
+        channelHandle: '@kaicenatlive',
+        category: 'variety',
+        duration: '24:10',
+        views: 3_180_000,
+        subs: 14_800_000,
+        insta: 13_400_000,
+        summary: 'Buổi phát sóng trực tiếp từ New York với hàng loạt khoảnh khắc bất ngờ cùng bạn bè creator.',
+        reason: 'Dẫn đầu bảng xu hướng giải trí & livestream khu vực Bờ Đông Mỹ.',
+        hint: 'Kai Cenat',
+      },
+      {
+        title: `A$AP Rocky — SoHo Midnight Visual Teaser & Fashion Week Diary`,
+        channelName: 'A$AP Rocky',
+        channelHandle: '@asaprocky',
+        category: 'vlog',
+        duration: '5:40',
+        views: 1_850_000,
+        subs: 9_600_000,
+        insta: 19_200_000,
+        summary: 'Góc nhìn hậu trường tuần lễ thời trang New York xen lẫn đoạn nhạc nhá hàng cho album mới.',
+        reason: 'Giới thời trang & hip-hop NYC đồng loạt trích dẫn.',
+        hint: 'A$AP Rocky',
+      },
+      {
+        title: `The Breakfast Club — State of East Coast Hip-Hop & Streaming 2026`,
+        channelName: 'Breakfast Club Power 105.1',
+        channelHandle: '@breakfastclubam',
+        category: 'interview',
+        duration: '36:12',
+        views: 940_000,
+        subs: 6_200_000,
+        insta: 4_800_000,
+        summary: 'Cuộc thảo luận thẳng thắn về chuyển dịch quyền lực từ hãng đĩa truyền thống sang nghệ sĩ độc lập.',
+        reason: 'Clip cắt phỏng vấn lan truyền nhanh trên mạng xã hội âm nhạc Mỹ.',
+        hint: 'Breakfast Club',
+      },
+    ],
+    global_international: [
+      {
+        title: `MrBeast — Surviving 72 Hours Inside a Global Music Festival`,
+        channelName: 'MrBeast',
+        channelHandle: '@mrbeast',
+        category: 'variety',
+        duration: '19:44',
+        views: 14_200_000,
+        subs: 382_000_000,
+        insta: 68_000_000,
+        summary: 'Thử thách quy mô lớn hậu trường lễ hội âm nhạc quốc tế cùng dàn khách mời streamer đình đám.',
+        reason: 'Kênh giải trí số 1 thế giới duy trì tốc độ tăng view kỷ lục.',
+        hint: 'MrBeast',
+      },
+      {
+        title: `The Weeknd — Stadium Tour Encore Visual Film (4K Global Stream)`,
+        channelName: 'The Weeknd',
+        channelHandle: '@theweeknd',
+        category: 'stage',
+        duration: '7:05',
+        views: 4_120_000,
+        subs: 38_400_000,
+        insta: 77_000_000,
+        summary: 'Sân khấu ánh sáng quy mô sân vận động tổng kết chặng lưu diễn châu Âu và Bắc Mỹ.',
+        reason: 'Giữ vững vị thế nghệ sĩ có lượng nghe hàng tháng hàng đầu Spotify.',
+        hint: 'The Weeknd',
+      },
+      {
+        title: `IShowSpeed — World Tour IRL Stream Best Moments`,
+        channelName: 'IShowSpeed',
+        channelHandle: '@ishowspeed',
+        category: 'variety',
+        duration: '21:15',
+        views: 3_540_000,
+        subs: 38_500_000,
+        insta: 34_200_000,
+        summary: 'Hành trình livestream đi qua nhiều thành phố lớn thu hút hàng trăm nghìn người xem đồng thời.',
+        reason: 'Tạo hàng loạt meme và đoạn cắt viral trên toàn cầu.',
+        hint: 'IShowSpeed',
+      },
+      {
+        title: `BLACKPINK — World Tour Encore Stage Highlight (4K Official Recap)`,
+        channelName: 'BLACKPINK Official',
+        channelHandle: '@blackpink',
+        category: 'stage',
+        duration: '5:12',
+        views: 3_120_000,
+        subs: 96_200_000,
+        insta: 58_400_000,
+        summary: 'Tổng hợp những khoảnh khắc bùng nổ nhất đêm diễn encore quy tụ hàng chục nghìn khán giả.',
+        reason: 'Kênh nhóm nhạc có lượng đăng ký dẫn đầu YouTube toàn cầu.',
+        hint: 'BLACKPINK',
+      },
+    ],
+    kpop_korea: [
+      {
+        title: `HYBE LABELS — Special Comeback Showcase Live Stage (4K)`,
+        channelName: 'HYBE LABELS',
+        channelHandle: '@hybelabels',
+        category: 'stage',
+        duration: '4:42',
+        views: 4_650_000,
+        subs: 76_800_000,
+        insta: 24_000_000,
+        summary: 'Sân khấu comeback dàn dựng hoành tráng tại Seoul thu hút lượng fan quốc tế theo dõi trực tuyến.',
+        reason: 'Kênh nhãn đĩa hàng đầu K-Pop luôn dẫn đầu lượt xem 24h đầu.',
+        hint: 'HYBE LABELS',
+      },
+      {
+        title: `BLACKPINK — Seoul Dome Encore Documentary Teaser`,
+        channelName: 'BLACKPINK Official',
+        channelHandle: '@blackpink',
+        category: 'music',
+        duration: '3:55',
+        views: 3_880_000,
+        subs: 96_200_000,
+        insta: 58_400_000,
+        summary: 'Nhá hàng hậu trường tập luyện và phòng thu trước loạt dự án solo và nhóm.',
+        reason: 'Tạo sóng bàn luận mạnh trên các diễn đàn K-Pop và X.',
+        hint: 'BLACKPINK',
+      },
+      {
+        title: `IU — Palette Acoustic Talk & Live Duet Episode`,
+        channelName: '이지금 [IU Official]',
+        channelHandle: '@dlwlrma',
+        category: 'interview',
+        duration: '34:20',
+        views: 1_920_000,
+        subs: 10_400_000,
+        insta: 33_500_000,
+        summary: 'Tập trò chuyện âm nhạc thân mật kết hợp hát live cùng ban nhạc acoustic tại Seoul.',
+        reason: 'Được khán giả Hàn Quốc yêu thích nhờ phần hát live trọn vẹn.',
+        hint: 'IU',
+      },
+      {
+        title: `aespa — Choreography Practice & Behind The Scenes`,
+        channelName: 'aespa',
+        channelHandle: '@aespa',
+        category: 'stage',
+        duration: '4:18',
+        views: 1_540_000,
+        subs: 7_200_000,
+        insta: 14_800_000,
+        summary: 'Video phòng tập vũ đạo sắc nét cho ca khúc chủ đề đang đứng cao trên Melon Top 100.',
+        reason: 'Tương tác mạnh từ cộng đồng nhảy cover và fan K-Pop.',
+        hint: 'aespa',
+      },
+    ],
+    uk_europe: [
+      {
+        title: `Dua Lipa — Live from Royal Albert Hall London (Orchestra Cut)`,
+        channelName: 'Dua Lipa',
+        channelHandle: '@dualipa',
+        category: 'stage',
+        duration: '5:34',
+        views: 2_680_000,
+        subs: 24_600_000,
+        insta: 87_500_000,
+        summary: 'Màn trình diễn kết hợp dàn nhạc giao hưởng tại London nhận cơn mưa lời khen từ giới phê bình Anh.',
+        reason: 'Phủ sóng bảng xu hướng âm nhạc UK & Châu Âu.',
+        hint: 'Dua Lipa',
+      },
+      {
+        title: `Sidemen — $100,000 London Studio & Music Challenge`,
+        channelName: 'Sidemen',
+        channelHandle: '@sidemen',
+        category: 'variety',
+        duration: '58:12',
+        views: 4_350_000,
+        subs: 22_100_000,
+        insta: 6_900_000,
+        summary: 'Tập Sidemen Sunday tuần này quy tụ dàn khách mời UK tạo nên loạt tình huống cười ra nước mắt.',
+        reason: 'Top #1 tab Giải trí YouTube Vương quốc Anh.',
+        hint: 'Sidemen',
+      },
+      {
+        title: `Central Cee — West London Freestyle Session (GRMDaily Exclusive)`,
+        channelName: 'Central Cee',
+        channelHandle: '@centralcee',
+        category: 'music',
+        duration: '3:12',
+        views: 2_140_000,
+        subs: 6_400_000,
+        insta: 15_600_000,
+        summary: 'Bản freestyle nhịp drill sắc bén quay một cú máy trên đường phố Tây London.',
+        reason: 'Được chia sẻ dày đặc trong cộng đồng UK Rap và TikTok Châu Âu.',
+        hint: 'Central Cee',
+      },
+      {
+        title: `Chicken Shop Date — Amelia Dimoldenberg Backstage London Special`,
+        channelName: 'Amelia Dimoldenberg',
+        channelHandle: '@ameliadimoldenberg',
+        category: 'interview',
+        duration: '12:40',
+        views: 1_480_000,
+        subs: 3_200_000,
+        insta: 3_800_000,
+        summary: 'Màn phỏng vấn hài hước đặc trưng tại London khiến khán giả thích thú.',
+        reason: 'Hàng loạt đoạn đối đáp duyên dáng lên xu hướng ngắn.',
+        hint: 'Amelia',
+      },
+    ],
+    jpop_japan: [
+      {
+        title: `YOASOBI — Tokyo Dome Live Digest (4K Official)`,
+        channelName: 'Ayase / YOASOBI',
+        channelHandle: '@ayase_yoasobi',
+        category: 'stage',
+        duration: '5:28',
+        views: 2_940_000,
+        subs: 7_400_000,
+        insta: 2_600_000,
+        summary: 'Trích đoạn đêm diễn kín khán đài tại Tokyo Dome với hệ thống hiệu ứng ánh sáng ấn tượng.',
+        reason: 'Dẫn đầu bảng thịnh hành âm nhạc Nhật Bản.',
+        hint: 'YOASOBI',
+      },
+      {
+        title: `THE FIRST TAKE — One-Shot Acoustic Vocal Performance`,
+        channelName: 'THE FIRST TAKE',
+        channelHandle: '@the_firsttake',
+        category: 'music',
+        duration: '4:52',
+        views: 2_310_000,
+        subs: 10_600_000,
+        insta: 1_500_000,
+        summary: 'Bản thu một lần duy nhất không chỉnh sửa phô diễn nội lực giọng hát trong phòng trắng quen thuộc.',
+        reason: 'Format âm nhạc đặc trưng của Nhật tiếp tục giữ sức hút lớn.',
+        hint: 'FIRST TAKE',
+      },
+      {
+        title: `Kenshi Yonezu — Official Music Video Making Film`,
+        channelName: 'Kenshi Yonezu 米津玄師',
+        channelHandle: '@kenshiyonezu',
+        category: 'vlog',
+        duration: '10:15',
+        views: 1_780_000,
+        subs: 7_600_000,
+        insta: 3_100_000,
+        summary: 'Hậu trường sản xuất hình ảnh và hòa âm cho đĩa đơn mới phát hành tại Tokyo.',
+        reason: 'Được cộng đồng yêu nhạc J-Pop thảo luận sôi nổi.',
+        hint: 'Kenshi Yonezu',
+      },
+      {
+        title: `HIKAKIN — Tokyo Creator Studio Tour & 24h Challenge`,
+        channelName: 'HikakinTV',
+        channelHandle: '@hikakintv',
+        category: 'variety',
+        duration: '18:22',
+        views: 1_650_000,
+        subs: 19_200_000,
+        insta: 2_200_000,
+        summary: 'Vlog giải trí mới nhất từ creator kỳ cựu hàng đầu Nhật Bản.',
+        reason: 'Lượng người xem ổn định trong khung giờ tối tại Nhật.',
+        hint: 'HIKAKIN',
+      },
+    ],
+    vpop_vietnam: [
+      {
+        title: `Sơn Tùng M-TP — Behind The Scenes Studio Session (Official Vlog)`,
+        channelName: 'Sơn Tùng M-TP Official',
+        channelHandle: '@sontungmtp',
+        category: 'vlog',
+        duration: '12:08',
+        views: 1_480_000,
+        subs: 11_200_000,
+        insta: 7_900_000,
+        summary: 'Hậu trường thu âm và thử nghiệm hòa âm mới cùng ekip sản xuất trong phòng thu riêng.',
+        reason: 'Lượng người đăng ký lớn giúp video nhanh chóng đứng top thịnh hành V-Pop.',
+        hint: 'Sơn Tùng',
+      },
+      {
+        title: `MixiGaming — Talkshow Đêm Khuya & Highlights Giải Trí Cùng Anh Em`,
+        channelName: 'MixiGaming',
+        channelHandle: '@mixigaming',
+        category: 'variety',
+        duration: '26:15',
+        views: 1_120_000,
+        subs: 7_850_000,
+        insta: 3_200_000,
+        summary: 'Buổi livestream trò chuyện hài hước thu hút hơn trăm nghìn mắt xem cùng lúc.',
+        reason: 'Kênh streamer hàng đầu Việt Nam giữ nhiệt đều trên tab Thịnh hành.',
+        hint: 'MixiGaming',
+      },
+      {
+        title: `HIEUTHUHAI & Tổ Đội — Hậu trường tập duyệt trước đêm diễn cuối tuần`,
+        channelName: 'HIEUTHUHAI',
+        channelHandle: '@hieuthuhai',
+        category: 'stage',
+        duration: '16:34',
+        views: 685_000,
+        subs: 1_350_000,
+        insta: 2_600_000,
+        summary: 'Không khí tập luyện vui nhộn xen lẫn áp lực chạy nước rút của ekip trước giờ G.',
+        reason: 'Tương tác đều từ cộng đồng fan nhạc trẻ TP.HCM và Hà Nội.',
+        hint: 'HIEUTHUHAI',
+      },
+      {
+        title: `Đen Vâu — Live Acoustic Session Giữa Rừng Thông (Official)`,
+        channelName: 'Đen Vâu Official',
+        channelHandle: '@denvauofficial',
+        category: 'music',
+        duration: '5:08',
+        views: 840_000,
+        subs: 5_200_000,
+        insta: 2_400_000,
+        summary: 'Bản phối mộc mạc gần gũi với lời rap tự sự đời thường được khán giả chia sẻ rộng rãi.',
+        reason: 'Lượt nghe tự nhiên bền bỉ ngay sau khi ra mắt.',
+        hint: 'Đen Vâu',
+      },
+    ],
+  };
+
+  const marketVideos = [
     ...(topContacts[0]
       ? [
           {
-            title: `[LIVE STAGE 4K] ${topContacts[0].name} bùng nổ sân khấu đêm nhạc Showcase`,
+            title: `[LIVE STAGE 4K] ${topContacts[0].name} — Spotlight Showcase (${regionMeta.hubs[0] || 'Live'})`,
             channelName: topContacts[0].name,
             channelHandle: topContacts[0].handle,
             category: 'stage' as const,
@@ -1211,7 +1774,7 @@ function buildFallbackTrendingVideos(
             views: Math.max(185_000, Math.round((topContacts[0].followers || 600_000) * 0.14)),
             subs: Math.max(85_000, Math.round((topContacts[0].followers || 600_000) * 0.38)),
             insta: topContacts[0].followers || 600_000,
-            summary: `Màn trình diễn live band của ${topContacts[0].name} thu hút lượng lớn người xem ngay sau đêm diễn.`,
+            summary: `Màn trình diễn live của ${topContacts[0].name} tại ${regionMeta.hubs[0] || 'sân khấu chính'} thu hút lượng lớn khán giả.`,
             reason: `Fancam của ${topContacts[0].name} đang leo top nhờ độ phủ sóng sẵn có trong giới.`,
             hint: topContacts[0].name,
           },
@@ -1220,72 +1783,21 @@ function buildFallbackTrendingVideos(
     ...(topContacts[1]
       ? [
           {
-            title: `Phỏng vấn độc quyền ${topContacts[1].name}: Dự án âm nhạc & lịch trình quý tới`,
-            channelName: 'Vibe Interview',
-            channelHandle: '@vibeinterview',
+            title: `Phỏng vấn độc quyền ${topContacts[1].name} trên ${regionMeta.mediaOutlets[0] || 'Press Desk'}`,
+            channelName: regionMeta.mediaOutlets[0] || 'Entertainment Press',
+            channelHandle: makeShowbizHandle(regionMeta.mediaOutlets[0] || 'press'),
             category: 'interview' as const,
             duration: '14:25',
             views: Math.max(142_000, Math.round((topContacts[1].followers || 450_000) * 0.11)),
-            subs: 1_850_000,
-            insta: 920_000,
-            summary: `${topContacts[1].name} chia sẻ về kế hoạch phát hành sản phẩm và góc nhìn về thị trường giải trí hiện nay.`,
+            subs: 2_450_000,
+            insta: 1_920_000,
+            summary: `${topContacts[1].name} chia sẻ về kế hoạch phát hành dự án và góc nhìn thị trường ${regionMeta.shortLabel}.`,
             reason: 'Đoạn trích phỏng vấn đang được các trang tin giải trí dẫn lại.',
             hint: topContacts[1].name,
           },
         ]
       : []),
-    {
-      title: `BLACKPINK — World Tour Encore Stage Highlight (4K Official Recap)`,
-      channelName: 'BLACKPINK Official',
-      channelHandle: '@blackpink',
-      category: 'stage',
-      duration: '5:12',
-      views: 3_420_000,
-      subs: 164_000_000,
-      insta: 58_400_000,
-      summary: 'Tổng hợp những khoảnh khắc bùng nổ nhất đêm diễn encore quy tụ hàng chục nghìn khán giả.',
-      reason: 'Kênh toàn cầu duy trì lượng người xem khổng lồ ngay khi lên sóng.',
-      hint: 'BLACKPINK',
-    },
-    {
-      title: `Sơn Tùng M-TP — Behind The Scenes Studio Session (Official Vlog)`,
-      channelName: 'Sơn Tùng M-TP Official',
-      channelHandle: '@sontungmtp',
-      category: 'vlog',
-      duration: '12:08',
-      views: 1_280_000,
-      subs: 16_500_000,
-      insta: 7_900_000,
-      summary: 'Hậu trường thu âm và thử nghiệm hòa âm mới cùng ekip sản xuất trong phòng thu riêng.',
-      reason: 'Lượng người đăng ký lớn giúp video nhanh chóng đứng top thịnh hành âm nhạc.',
-      hint: 'Sơn Tùng',
-    },
-    {
-      title: `HIEUTHUHAI & Tổ Đội — Hậu trường tập nhảy trước đêm diễn cuối tuần`,
-      channelName: 'HIEUTHUHAI',
-      channelHandle: '@hieuthuhai',
-      category: 'variety',
-      duration: '16:34',
-      views: 645_000,
-      subs: 1_350_000,
-      insta: 2_600_000,
-      summary: 'Không khí tập luyện vui nhộn xen lẫn áp lực chạy nước rút của ekip trước giờ G.',
-      reason: 'Tương tác đều từ cộng đồng fan nhạc trẻ trong khung giờ tối.',
-      hint: 'HIEUTHUHAI',
-    },
-    {
-      title: `Phân tích xu hướng R&B / Pop & cơ hội cho nghệ sĩ Indie thế hệ mới`,
-      channelName: 'SoundCheck Studio',
-      channelHandle: '@soundcheckstudio',
-      category: 'music',
-      duration: '18:05',
-      views: 218_000,
-      subs: 485_000,
-      insta: 190_000,
-      summary: 'Các nhà sản xuất bàn luận về cách nghệ sĩ mới xây dựng tệp người nghe thật từ những bản demo đầu tiên.',
-      reason: 'Chủ đề được cộng đồng yêu nhạc và các producer trẻ thảo luận sôi nổi.',
-      hint: '',
-    },
+    ...(regionalFallbackTemplates[region] || regionalFallbackTemplates.us_west_global),
   ];
 
   for (const mv of marketVideos) {
@@ -1328,7 +1840,9 @@ export async function refreshShowbizTrendingWithAi(
   const mc = getShowbizMcProfile(state);
   const clockLabel = getStoryClockCompactLabel(state);
   const now = Date.now();
-  const fame = evaluateMainShowbizFame(state, phone);
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+  const fame = evaluateMainShowbizFame(state, { ...phone, activeRegion: region });
   const protectedMainKeys = buildShowbizProtectedMainKeys(state);
   const extraWorkTitleKeys = buildShowbizWorkTitleKeys(phone);
   const prevRanks = new Map(
@@ -1341,7 +1855,7 @@ export async function refreshShowbizTrendingWithAi(
       ok: true,
       items: fallback,
       usedAi: false,
-      note: 'Đã cập nhật Top Trending bám sát fame & diễn biến thực tế trong save.',
+      note: `Đã cập nhật Top Trending (${regionMeta.shortLabel}) bám sát fame & bối cảnh thực tế.`,
     };
   }
 
@@ -1349,16 +1863,22 @@ export async function refreshShowbizTrendingWithAi(
     const effectiveState = buildShowbizPhoneEffectiveState(state);
     const context = buildCompactStoryContext(state, phone);
     const prompt = [
-      `Dựa trên ngữ cảnh hiện tại trong game, hãy tạo bảng TOP TRENDING (6–8 video/MV/sự kiện hot nhất theo thời gian thực lúc ${clockLabel}) trên nền tảng Video & Âm nhạc kiểu YouTube.`,
-      `QUY TẮC BẮT BUỘC VỀ FAME & CHỈ SỐ THỰC TẾ:`,
-      `- Hiện trạng độ nổi tiếng của Main (${mc.name} / ${mc.handle}): ${fame.tierLabel} — YouTube ${formatCompactMediaCount(fame.youtubeSubscribers)} sub · Instagram ${formatCompactMediaCount(fame.instaFollowers)} follow.`,
+      `Dựa trên khu vực/thị trường "${regionMeta.label}" và ngữ cảnh hiện tại trong game, hãy tạo bảng TOP TRENDING (6–8 video/MV/livestream/sự kiện hot nhất lúc ${clockLabel}) trên YouTube.`,
+      `QUY TẮC KHU VỰC & ĐA DẠNG NỘI DUNG BẮT BUỘC:`,
+      `- Mọi kênh, nghệ sĩ, hãng đĩa, streamer, vlogger và tòa soạn PHẢI thuộc đúng khu vực/thị trường "${regionMeta.label}" (${regionMeta.hubs.join(', ')}).`,
+      region !== 'vpop_vietnam'
+        ? `- TUYỆT ĐỐI KHÔNG chèn nghệ sĩ/streamer địa phương Việt Nam (như Sơn Tùng, HIEUTHUHAI, Đen Vâu, Độ Mixi...) vào Top Trending của thị trường "${regionMeta.shortLabel}"!`
+        : `- Bám sát hệ sinh thái V-Pop & giải trí Việt Nam kết hợp một vài siêu sao toàn cầu nổi bật.`,
+      `- Đa dạng loại nhà sáng tạo: kết hợp ca sĩ/rapper/nhãn đĩa lớn, streamer nổi tiếng (VD: IShowSpeed, Kai Cenat, CaseOh, Ludwig, Sidemen... tùy khu vực), vlogger giải trí và phỏng vấn âm nhạc — KHÔNG chỉ có mỗi âm nhạc và KHÔNG xoay quanh Main.`,
+      `QUY TẮC FAME THỰC TẾ & CHỐNG ƯU TIÊN MAIN:`,
+      `- Hiện trạng của Main (${mc.name} / ${mc.handle}): ${fame.tierLabel} — YouTube ${formatCompactMediaCount(fame.youtubeSubscribers)} sub · Instagram ${formatCompactMediaCount(fame.instaFollowers)} follow.`,
       fame.canEnterTopTrending
-        ? `- Main đã có nền tảng độ phủ sóng nhất định (${fame.tierLabel}), có thể xuất hiện ở thứ hạng hợp lý (tối đa khoảng #${fame.maxMainTrendingRank} trở xuống trừ khi là siêu sao/hit lớn thực sự trong truyện). View và tim PHẢI tương xứng với lượt sub/follow thật, KHÔNG bơm khống.`
-        : `- Main HIỆN CHƯA ĐỦ FAME / ĐỘ VIRAL để lọt Top Trending thị trường! TUYỆT ĐỐI KHÔNG ép bài nhạc hay video của Main lên Top Trending và KHÔNG bơm view/tim ảo. Toàn bộ Top Trending phải là các ngôi sao lớn, nghệ sĩ có danh tiếng thực trong save và thị trường giải trí hiện đại.`,
-      `- Kênh đăng tải PHẢI là tên nghệ sĩ/nhân vật/kênh truyền thông hiện đại thật; TUYỆT ĐỐI KHÔNG dùng tên nhân vật anime/hư cấu (Naruto...), tên thứ ngày ("Chủ nhật"...), tên sân vận động hay công cụ kỹ thuật ("Colab", "AI Studio").`,
-      `- Toàn bộ tiếng Việt tự nhiên, chân thực như YouTube Trending Showbiz.`,
+        ? `- Main đã có nền tảng nhất định (${fame.tierLabel}), có thể xuất hiện tối đa 1 video ở thứ hạng hợp lý (từ #${fame.maxMainTrendingRank} trở xuống) nếu thực sự có sản phẩm/sự kiện mới; các vị trí còn lại PHẢI là thế giới bên ngoài tự vận hành.`
+        : `- Main HIỆN CHƯA ĐỦ FAME / ĐỘ VIRAL để lọt Top Trending! TUYỆT ĐỐI KHÔNG ép video của Main lên Top Trending và KHÔNG bơm view/tim ảo. 100% Top Trending phải là nghệ sĩ, streamer, vlogger và sự kiện lớn của thị trường "${regionMeta.shortLabel}".`,
+      `- TUYỆT ĐỐI KHÔNG dùng tên rác (nhân vật anime, ngày thứ, công cụ kỹ thuật).`,
+      `- Viết mô tả & tiêu đề bằng tiếng Việt tự nhiên (giữ nguyên tên riêng nghệ sĩ/kênh/địa danh quốc tế).`,
       `- Chỉ trả về JSON thuần theo cấu trúc:`,
-      `{"items":[{"rank":1,"title":"...","channelName":"...","channelHandle":"@...","channelSubscribers":16500000,"channelInstaFollowers":7900000,"verified":true,"category":"music|drama|stage|variety|vlog|interview","viewsCount":450000,"likesCount":42000,"commentsCount":3800,"durationLabel":"3:45","publishedLabel":"Vừa lên sóng · ${clockLabel}","summary":"1-2 câu mô tả video","storyReason":"Lý do lọt Top Trending bám sát fame & diễn biến thực tế","isMcRelated":false,"relatedCharacter":"tên nhân vật chính của video"}]}`,
+      `{"items":[{"rank":1,"title":"...","channelName":"...","channelHandle":"@...","channelSubscribers":19400000,"channelInstaFollowers":18700000,"verified":true,"category":"music|drama|stage|variety|vlog|interview","viewsCount":1450000,"likesCount":112000,"commentsCount":8800,"durationLabel":"3:45","publishedLabel":"Vừa lên sóng · ${clockLabel}","summary":"1-2 câu mô tả video","storyReason":"Lý do lọt Top Trending bám sát thị trường ${regionMeta.shortLabel}","isMcRelated":false,"relatedCharacter":"tên nhân vật chính của video"}]}`,
       ``,
       context,
     ].join('\n');
@@ -1614,55 +2134,104 @@ function buildFallbackMusicComments(
       }),
   );
 
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+  const lyricAnalysis = analyzeReleaseLyrics(release);
+  const quote1 = lyricAnalysis.highlightedQuotes[0] || '';
+  const quote2 = lyricAnalysis.highlightedQuotes[1] || quote1;
+  const moodStr = lyricAnalysis.moodTags[0] || `chất ${release.genre}`;
+  const isVnRegion = region === 'vpop_vietnam';
+  const epTracks = Array.isArray(release.tracks) ? release.tracks : [];
+  const isMultiTrackEp = epTracks.length >= 2;
+  const tq1 = lyricAnalysis.trackQuotes[0];
+  const tq2 = lyricAnalysis.trackQuotes[1] || tq1;
+  const tq3 = lyricAnalysis.trackQuotes[2] || tq2 || tq1;
+
   const comments: ShowbizMusicComment[] = [
     {
       id: `sb_mc_${now}_1`,
-      authorName: isLowFame ? 'Thính Giả Đêm Muộn' : 'Mây Đu Idol 24/7',
-      authorHandle: isLowFame ? '@thinhgiademmuon' : '@mayduidol',
+      authorName: isVnRegion
+        ? isLowFame
+          ? 'Thính Giả Đêm Muộn'
+          : 'Mây Đu Idol 24/7'
+        : isLowFame
+          ? 'LateNightVinyl'
+          : 'CoastlineStans',
+      authorHandle: isVnRegion
+        ? isLowFame
+          ? '@thinhgiademmuon'
+          : '@mayduidol'
+        : isLowFame
+          ? '@latenightvinyl'
+          : '@coastlinestans',
       tone: isLowFame ? 'fan' : 'stan',
       badgeLabel: isLowFame ? 'Người nghe mới' : 'Fan cứng',
-      text: isLowFame
-        ? `Tình cờ thuật toán đề xuất "${release.title}" của ${release.artistName}, nghe thử vài giây đầu mà bất ngờ vì màu ${release.genre} khá cuốn. Bấm sub ủng hộ kênh mới!`
-        : isInitialUpload
-          ? `Cắm tai nghe ngay giây đầu tiên!! "${release.title}" của ${release.artistName} đúng kiểu ${release.genre} gây nghiện, đoạn điệp khúc nghe nổi da gà thật sự!`
-          : `Quay lại nghe "${release.title}" lần thứ 15 rồi mà vẫn chưa chán! Chất nhạc lần này của ${release.artistName} quá ổn áp.`,
+      text:
+        isMultiTrackEp && tq1
+          ? tq1.quote
+            ? `Nghe liền mạch cả EP ${epTracks.length} bài "${release.title}" mà mê nhất Track #${String(tq1.trackNumber).padStart(2, '0')} "${tq1.title}"!! Đoạn ${tq1.presetLabel} câu "${tq1.quote}" nổi da gà thật sự, đúng chất ${release.artistName}.`
+            : `Nghe xuyên suốt EP ${epTracks.length} bài "${release.title}" xong phải replay ngay Track #${String(tq1.trackNumber).padStart(2, '0')} "${tq1.title}"!! Màu ${release.genre} của ${release.artistName} cực kỳ liền mạch.`
+          : quote1
+            ? `Nghe tới đoạn ${lyricAnalysis.focusPresetLabel} câu "${quote1}" mà nổi da gà luôn!! ${release.artistName} viết lời ${moodStr}, nghe cực cuốn với màu ${release.genre}.`
+            : isLowFame
+              ? `Tình cờ thuật toán đề xuất "${release.title}" của ${release.artistName}, nghe thử vài giây đầu mà bất ngờ vì màu ${release.genre} khá cuốn. Bấm sub ủng hộ kênh mới!`
+              : `Cắm tai nghe ngay giây đầu tiên!! "${release.title}" của ${release.artistName} đúng kiểu ${release.genre} gây nghiện, đoạn điệp khúc nghe quá đã tai!`,
       likes: Math.max(4, Math.round((isInitialUpload ? 840 : 1620) * commentLikeScale)),
       createdAt: now - 4000,
       storyTimeLabel: clockLabel,
     },
     {
       id: `sb_mc_${now}_2`,
-      authorName: 'Khách Qua Đường Nghe Nhạc',
-      authorHandle: '@passerby_ears',
+      authorName: isVnRegion ? 'Khách Qua Đường Nghe Nhạc' : 'PasserbyEars',
+      authorHandle: isVnRegion ? '@passerby_ears_vn' : '@passerby_ears',
       tone: 'netizen',
-      badgeLabel: 'CĐM',
-      text: isLowFame
-        ? `Chưa nghe tên ${release.artistName} bao giờ nhưng bài "${release.title}" phối khí khá sạch và dễ nghe. Mong kênh ra thêm bài đều tay.`
-        : `Không phải fan nhưng thấy mọi người share "${release.title}" nên bấm nghe thử. Công nhận màu nhạc của ${release.artistName} lần này có gu.`,
+      badgeLabel: 'Người nghe',
+      text:
+        isMultiTrackEp && tq2
+          ? tq2.quote
+            ? `Không phải fan sẵn nhưng bấm nghe thử EP "${release.title}" thì bị kẹt ở Track #${String(tq2.trackNumber).padStart(2, '0')} "${tq2.title}" — đoạn ${tq2.presetLabel} câu "${tq2.quote}" rất giàu hình ảnh.`
+            : `Ấn tượng cách sắp xếp tracklist của EP "${release.title}", chuyển từ "${tq1?.title || 'bài mở đầu'}" sang Track #${String(tq2.trackNumber).padStart(2, '0')} "${tq2.title}" mượt bất ngờ.`
+          : quote2
+            ? `Không phải fan sẵn nhưng đoạn 4 bar (${lyricAnalysis.focusPresetLabel}) có câu "${quote2}" thực sự có hình ảnh. Phối khí ${release.genre} của ${release.artistName} nghe rất sạch.`
+            : isLowFame
+              ? `Chưa nghe tên ${release.artistName} bao giờ nhưng bài "${release.title}" phối khí khá sạch và dễ nghe. Mong kênh ra thêm bài đều tay.`
+              : `Thấy mọi người share "${release.title}" trên bảng tin ${regionMeta.shortLabel} nên bấm nghe thử. Công nhận màu nhạc của ${release.artistName} có gu.`,
       likes: Math.max(2, Math.round((isInitialUpload ? 520 : 1120) * commentLikeScale)),
       createdAt: now - 3000,
       storyTimeLabel: clockLabel,
     },
     {
       id: `sb_mc_${now}_3`,
-      authorName: 'Góc Soi Beat',
-      authorHandle: '@soibeat_vn',
+      authorName: isVnRegion ? 'Góc Soi Beat' : 'CritiqueCheck',
+      authorHandle: isVnRegion ? '@soibeat_vn' : '@critiquecheck',
       tone: 'hater',
-      badgeLabel: isLowFame ? 'Góp ý thẳng' : 'Anti-fan',
-      text: isLowFame
-        ? `Đoạn verse đầu nghe ổn nhưng cao trào điệp khúc vẫn còn hơi an toàn, cần thêm điểm nhấn nếu muốn bứt ra khỏi tệp người nghe nhỏ.`
-        : `Nghe cũng tạm ổn thôi chứ làm gì tới mức "siêu phẩm", để xem giữ nhiệt được bao lâu.`,
+      badgeLabel: isLowFame ? 'Góp ý thẳng' : 'Khó tính',
+      text:
+        isMultiTrackEp && tq3
+          ? tq3.quote
+            ? `Cả EP có vài điểm sáng nhưng Track #${String(tq3.trackNumber).padStart(2, '0')} "${tq3.title}" câu "${tq3.quote}" đẩy nhịp vẫn hơi an toàn, thêm cú bẻ beat sẽ đắt giá hơn.`
+            : `EP "${release.title}" có concept ổn nhưng nhịp giữa Track #${String(tq3.trackNumber).padStart(2, '0')} "${tq3.title}" hơi lặp màu với nửa đầu, cần điểm nhấn mạnh tay hơn.`
+          : quote1
+            ? `Câu "${quote1}" ở đoạn ${lyricAnalysis.focusPresetLabel} có ý tứ ổn nhưng cách đẩy nhịp sang đoạn sau vẫn hơi an toàn, thêm chút biến tấu vocal sẽ bứt phá hơn.`
+            : isLowFame
+              ? `Đoạn verse đầu nghe ổn nhưng cao trào điệp khúc vẫn còn hơi an toàn, cần thêm điểm nhấn nếu muốn bứt ra khỏi tệp người nghe nhỏ.`
+              : `Nghe cũng tạm ổn thôi chứ chưa tới mức bùng nổ bảng xếp hạng ngay đâu, để xem giữ nhiệt được bao lâu.`,
       likes: Math.max(1, Math.round((isInitialUpload ? 140 : 280) * commentLikeScale)),
       createdAt: now - 2000,
       storyTimeLabel: clockLabel,
     },
     {
       id: `sb_mc_${now}_4`,
-      authorName: 'Minh Khoa Mixing',
-      authorHandle: '@khoa_mixmaster',
+      authorName: isVnRegion ? 'Minh Khoa Mixing' : 'Devon Cole Mixing',
+      authorHandle: isVnRegion ? '@khoa_mixmaster' : '@devoncole_mix',
       tone: 'critic',
       badgeLabel: 'Producer',
-      text: `Phần phối khí ${release.genre} xử lý vocal gọn, nhịp chuyển đoạn mượt. Nếu ${release.artistName} giữ phong độ này vài sản phẩm nữa sẽ kéo tệp sub tự nhiên rất tốt.`,
+      text:
+        isMultiTrackEp
+          ? `Xét tổng thể cấu trúc EP ${epTracks.length} bài "${release.title}": khâu sequencing & xử lý vocal giữ đúng tinh thần ${moodStr}. ${tq1 ? `Nên cắt đúng 4 bar ${tq1.presetLabel} của Track #${String(tq1.trackNumber).padStart(2, '0')} "${tq1.title}" làm focus single kéo stream.` : ''}`
+          : lyricAnalysis.hasLyrics
+            ? `Xét góc độ sản xuất: phần xử lý vocal ở ${lyricAnalysis.focusPresetLabel} bám đúng tinh thần ${moodStr}. Nếu ${release.artistName} cắt đúng 4 bar này làm teaser TikTok/Reels sẽ kéo sub tự nhiên rất tốt.`
+            : `Phần phối khí ${release.genre} xử lý vocal gọn, nhịp chuyển đoạn mượt. Nếu ${release.artistName} giữ phong độ này vài sản phẩm nữa sẽ kéo tệp sub tự nhiên rất tốt.`,
       likes: Math.max(3, Math.round((isInitialUpload ? 420 : 880) * commentLikeScale)),
       createdAt: now - 1000,
       storyTimeLabel: clockLabel,
@@ -1676,7 +2245,12 @@ function buildFallbackMusicComments(
       authorHandle: knownNpc.handle,
       tone: 'npc',
       badgeLabel: knownNpc.role || 'Quen biết',
-      text: `Chúc mừng ra mắt "${release.title}" nhé ${release.artistName}! Nghe xong là nhớ ngay không khí hôm trước luôn.`,
+      text:
+        isMultiTrackEp && tq1
+          ? `Chúc mừng ra mắt EP "${release.title}" nhé ${release.artistName}! Nghe xong cả ${epTracks.length} track mà ấn tượng nhất "${tq1.title}"${tq1.quote ? ` — câu "${tq1.quote}" đúng chất cậu luôn` : ''}.`
+          : quote1
+            ? `Chúc mừng ra mắt "${release.title}" nhé ${release.artistName}! Nghe câu "${quote1}" mà thấy rõ chất riêng của cậu luôn.`
+            : `Chúc mừng ra mắt "${release.title}" nhé ${release.artistName}! Nghe xong là nhớ ngay không khí hôm trước luôn.`,
       likes: Math.max(6, Math.round((isInitialUpload ? 1400 : 2600) * commentLikeScale)),
       createdAt: now,
       storyTimeLabel: clockLabel,
@@ -1684,7 +2258,7 @@ function buildFallbackMusicComments(
   }
 
   const earnedTrendingRank =
-    fame.canEnterTopTrending || totalAfter >= 65_000
+    fame.canEnterTopTrending || totalAfter >= 85_000
       ? Math.max(
           fame.maxMainTrendingRank,
           Math.min(20, release.trendingRank ? release.trendingRank - 1 : fame.maxMainTrendingRank + 3),
@@ -1700,7 +2274,7 @@ function buildFallbackMusicComments(
     deltaInstaFollowers,
     trendingRank: earnedTrendingRank,
     buzzSummary: isLowFame
-      ? `Phản hồi ban đầu tích cực từ nhóm khán giả mới lúc ${clockLabel} (+${formatCompactMediaCount(deltaViews)} view, +${formatCompactMediaCount(deltaYoutubeSubs)} sub YT).`
+      ? `Phản hồi ban đầu tích cực từ khán giả nghe đoạn ${lyricAnalysis.focusPresetLabel} lúc ${clockLabel} (+${formatCompactMediaCount(deltaViews)} view, +${formatCompactMediaCount(deltaYoutubeSubs)} sub YT).`
       : `Lượng tương tác tăng trưởng tự nhiên lúc ${clockLabel}: +${formatCompactMediaCount(deltaViews)} lượt xem, +${formatCompactMediaCount(deltaYoutubeSubs)} sub YT.`,
   };
 }
@@ -1726,7 +2300,10 @@ export async function generateMusicFanReactionsWithAi(
   const runtime = resolveShowbizPhoneRuntimeSummary(state.config);
   const clockLabel = getStoryClockCompactLabel(state);
   const now = Date.now();
-  const fame = evaluateMainShowbizFame(state, phone);
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+  const fame = evaluateMainShowbizFame(state, { ...phone, activeRegion: region });
+  const lyricAnalysis = analyzeReleaseLyrics(release);
   const protectedMainKeys = buildShowbizProtectedMainKeys(state);
   const extraWorkTitleKeys = buildShowbizWorkTitleKeys(phone);
 
@@ -1755,20 +2332,58 @@ export async function generateMusicFanReactionsWithAi(
       .join('\n');
     const [minV, maxV] = isInitialUpload ? fame.initialViewsRange : fame.refreshViewsRange;
 
+    const fullLyricsBlock = (release.lyrics || '').trim().slice(0, 1600);
+    const activeFourBarBlock = lyricAnalysis.focusLines.join('\n');
+    const epTracks = Array.isArray(release.tracks) ? release.tracks : [];
+    const epTracklistBlock =
+      epTracks.length > 0
+        ? epTracks
+            .slice(0, 14)
+            .map((tr) => {
+              const num = String(tr.trackNumber).padStart(2, '0');
+              const feat = tr.featuredArtist ? ` (feat. ${tr.featuredArtist})` : '';
+              const trConcept = (tr.description || '').trim();
+              const trFocus = (tr.lyricBarFocusText || '').trim();
+              const trLyricsSnippet = (tr.lyrics || '').trim().slice(0, 360);
+              return [
+                `  Track #${num}: "${tr.title}"${feat}${trConcept ? ` — Concept: ${trConcept.slice(0, 140)}` : ''}`,
+                trFocus ? `    4-Bar Focus: ${trFocus.replace(/\r?\n/g, ' / ').slice(0, 220)}` : '',
+                trLyricsSnippet ? `    Lyrics: ${trLyricsSnippet.replace(/\r?\n/g, ' / ')}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n');
+            })
+            .join('\n')
+        : '';
+
     const prompt = [
-      `Nghệ sĩ ${release.artistName} (${release.artistHandle}) vừa ${isInitialUpload ? 'UPLOAD MỚI' : 'CẬP NHẬT TƯƠNG TÁC THỜI GIAN THỰC CHO'} sản phẩm âm nhạc sau:`,
-      `- Tên bài: "${release.title}" (${release.releaseType.toUpperCase()})`,
+      `Nghệ sĩ ${release.artistName} (${release.artistHandle}) tại thị trường "${regionMeta.label}" vừa ${isInitialUpload ? 'PHÁT HÀNH MỚI' : 'CẬP NHẬT TƯƠNG TÁC THỜI GIAN THỰC CHO'} sản phẩm âm nhạc sau:`,
+      `- Tên sản phẩm: "${release.title}" (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} track` : ''})`,
       `- Thể loại / Phong cách: ${release.genre}`,
-      `- Mô tả / Lời / Concept: ${release.description || '(không ghi thêm)'}`,
+      `- Concept / Mô tả chung: ${release.description || '(không ghi thêm)'}`,
+      epTracklistBlock
+        ? `- TRACKLIST CHI TIẾT CỦA EP / MINI ALBUM (${epTracks.length} ca khúc):\n${epTracklistBlock}`
+        : '',
+      !epTracklistBlock && activeFourBarBlock
+        ? `- ĐOẠN 4 BAR NGHE THỬ ĐANG ĐƯỢC NGƯỜI NGHE CHÚ Ý (${lyricAnalysis.focusPresetLabel}):\n${activeFourBarBlock}`
+        : '',
+      !epTracklistBlock && fullLyricsBlock
+        ? `- FULL LYRICS / LỜI BÀI HÁT CHÍNH THỨC:\n${fullLyricsBlock}`
+        : '',
       `- Fame thực tế của chủ kênh: ${fame.tierLabel} (${formatCompactMediaCount(fame.youtubeSubscribers)} sub YouTube · ${formatCompactMediaCount(fame.instaFollowers)} follow Insta)`,
       `- Chỉ số bài hiện tại: ${release.viewsCount} lượt xem · ${release.likesCount} tim · ${release.sharesCount} chia sẻ`,
       `- Khoảng tăng lượt xem hợp lý cho đợt này: khoảng ${minV.toLocaleString('en-US')} đến ${maxV.toLocaleString('en-US')} lượt xem (TUYỆT ĐỐI KHÔNG bơm view/tim ảo vượt xa tầm fame hiện tại; nếu chủ kênh còn mới thì đặt "trendingRank": null).`,
       existingPreview ? `Bình luận trước đó (không lặp lại nguyên văn):\n${existingPreview}` : '',
       ``,
-      `Hãy tạo 5–6 bình luận thời gian thực chân thực đúng tầm fame của kênh (nếu là kênh mới thì khán giả qua đường, người nghe indie, góp ý chuyên môn và 1 NPC quen biết; nếu đã nổi tiếng thì thêm stan/fan cứng, anti-fan).`,
-      `TUYỆT ĐỐI KHÔNG dùng tên rác (ngày thứ như "Chủ nhật", nhân vật anime như "Naruto", sân vận động hay công cụ như "Colab", "AI Studio") làm tên người bình luận.`,
+      `YÊU CẦU BẮT BUỘC VỀ BÌNH LUẬN BÁM SÁT LỜI BÀI HÁT & KHU VỰC:`,
+      epTracks.length > 0
+        ? `- Đây là EP / Mini Album gồm ${epTracks.length} ca khúc. ÍT NHẤT 4 bình luận PHẢI gọi đúng tên/số thứ tự các track khác nhau trong Tracklist ở trên và trích dẫn chính xác câu lyric / đoạn 4 bar của từng track đó — TUYỆT ĐỐI không khen chung chung.`
+        : `- Nếu có Full Lyrics hoặc Đoạn 4 Bar ở trên, ÍT NHẤT 3–4 bình luận PHẢI trích dẫn nguyên văn 1 câu lyric hoặc nhận xét trực tiếp vào hình ảnh, cách gieo vần, flow, nhịp, cảm xúc của đúng đoạn 4 bar (${lyricAnalysis.focusPresetLabel}) và lời bài hát — TUYỆT ĐỐI không khen chung chung vô thưởng vô phạt.`,
+      `- Tên người bình luận & sắc thái cộng đồng phải khớp khu vực "${regionMeta.shortLabel}" (viết nội dung bình luận bằng tiếng Việt tự nhiên, giữ nguyên câu lyric tiếng Anh nếu lời là tiếng Anh).`,
+      `- Tạo 5–6 bình luận chân thực đúng tầm fame của kênh (kết hợp fan/người nghe mới, người qua đường, producer/giới chuyên môn góp ý kỹ thuật, ý kiến trái chiều có cơ sở và 1 NPC quen biết nếu phù hợp).`,
+      `- TUYỆT ĐỐI KHÔNG dùng tên rác (ngày thứ, nhân vật anime, sân vận động, công cụ kỹ thuật).`,
       `Chỉ trả về JSON thuần theo đúng cấu trúc:`,
-      `{"deltaViews":${Math.round((minV + maxV) / 2)},"deltaLikes":${Math.round(((minV + maxV) / 2) * fame.likeRate)},"deltaShares":${Math.round(((minV + maxV) / 2) * fame.shareRate)},"trendingRank":${fame.canEnterTopTrending ? Math.max(fame.maxMainTrendingRank, 5) : 'null'},"fanBuzzSummary":"Tóm tắt 1 câu ngắn phản ứng cộng đồng mạng hiện tại","comments":[{"authorName":"...","authorHandle":"@...","tone":"stan|fan|netizen|hater|critic|npc","badgeLabel":"Người nghe|Fan cứng|CĐM|Anti-fan|Producer|Đồng nghiệp","text":"Nội dung bình luận tự nhiên","likes":42}]}`,
+      `{"deltaViews":${Math.round((minV + maxV) / 2)},"deltaLikes":${Math.round(((minV + maxV) / 2) * fame.likeRate)},"deltaShares":${Math.round(((minV + maxV) / 2) * fame.shareRate)},"trendingRank":${fame.canEnterTopTrending ? Math.max(fame.maxMainTrendingRank, 5) : 'null'},"fanBuzzSummary":"Tóm tắt 1 câu ngắn phản ứng cộng đồng mạng bám sát bài hát","comments":[{"authorName":"...","authorHandle":"@...","tone":"stan|fan|netizen|hater|critic|npc","badgeLabel":"Người nghe|Fan cứng|CĐM|Góp ý|Producer|Đồng nghiệp","text":"Nội dung bình luận tự nhiên có nhắc đúng track/lời/đoạn 4 bar","likes":42}]}`,
       ``,
       context,
     ]
@@ -1963,17 +2578,18 @@ export function buildYoutubeMilestoneStoryBridgePrompt(
   sync: YoutubeLeaderboardSyncResult,
   mcName: string,
 ): string {
-  const rankText = sync.mainRankInTop20
-    ? `đang xếp hạng #${sync.mainRankInTop20}/20 trên BXH Sub YouTube`
-    : `chưa lọt Top 20 BXH Sub YouTube (cần thêm khoảng ${formatCompactMediaCount(sync.subsNeededForNextRank)} sub để vượt mốc #20)`;
+  const regionMeta = getShowbizRegionMeta(sync.region);
+  const rankText = sync.mainRankInTop100
+    ? `đang xếp hạng #${sync.mainRankInTop100}/100 trên BXH Sub YouTube (${regionMeta.shortLabel})`
+    : `hiện đang ở trạng thái "${sync.mainMilestone.badgeLabel}" — ${sync.mainMilestone.detailLabel}`;
   const nextLine = sync.nextTargetChannel
-    ? `Mục tiêu leo tháp kế tiếp: vượt qua kênh #${sync.nextTargetChannel.rank} ${sync.nextTargetChannel.name} (${formatCompactMediaCount(sync.nextTargetChannel.subscribers)} sub, còn thiếu ${formatCompactMediaCount(sync.subsNeededForNextRank)} sub).`
+    ? `Mốc cạnh tranh Top 100: vượt qua kênh #${sync.nextTargetChannel.rank} ${sync.nextTargetChannel.name} (${formatCompactMediaCount(sync.nextTargetChannel.subscribers)} sub, còn thiếu ${formatCompactMediaCount(sync.subsNeededForNextRank)} sub).`
     : `Hiện đã vươn lên vị trí số 1 trên BXH Sub YouTube toàn bảng!`;
 
   return [
-    `${mcName} mở ứng dụng ShowbizTube kiểm tra số liệu kênh cá nhân (${sync.mainEntry.name} ${sync.mainEntry.handle}): hiện đạt ${formatCompactMediaCount(sync.creatorStats.youtubeSubscribers)} lượt đăng ký YouTube (${sync.mainEntry.tierLabel || 'Tân binh'}) và ${formatCompactMediaCount(sync.creatorStats.instaFollowers)} lượt theo dõi Instagram, ${rankText}.`,
+    `${mcName} mở ứng dụng ShowbizTube kiểm tra số liệu kênh cá nhân (${sync.mainEntry.name} ${sync.mainEntry.handle}): hiện đạt ${formatCompactMediaCount(sync.creatorStats.youtubeSubscribers)} lượt đăng ký YouTube, ${formatCompactMediaCount(sync.creatorStats.instaFollowers)} lượt theo dõi Instagram và ${formatCompactMediaCount(sync.creatorStats.spotifyMonthlyListeners || 0)} người nghe hàng tháng Spotify — ${rankText}.`,
     nextLine,
-    `Hãy đưa cột mốc phát triển kênh và lộ trình leo tháp sự nghiệp này vào mạch truyện chính một cách tự nhiên, đúng tầm danh tiếng thực tế hiện tại của ${mcName}.`,
+    `Hãy đưa cột mốc phát triển kênh và lộ trình sự nghiệp này vào mạch truyện chính một cách tự nhiên, đúng tầm danh tiếng thực tế hiện tại của ${mcName} tại khu vực ${regionMeta.label}.`,
   ].join('\n\n');
 }
 
@@ -1984,117 +2600,366 @@ function buildFallbackNewsArticles(
   const mc = getShowbizMcProfile(state);
   const clockLabel = getStoryClockCompactLabel(state);
   const now = Date.now();
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+  const fame = evaluateMainShowbizFame(state, { ...phone, activeRegion: region });
+  const outlets = regionMeta.mediaOutlets;
   const articles: ShowbizNewsArticle[] = [];
 
-  const latestTurn = (state.turns || []).length
-    ? state.turns[state.turns.length - 1]
-    : null;
-  const latestSceneText = latestTurn
-    ? stripStoryPlanningAndMeta(latestTurn.assistant || '').replace(/\s+/g, ' ').trim()
-    : '';
-  const dramaPost = (phone.posts || []).find((p) => p.isDrama) || (phone.posts || [])[0];
+  const dramaPost = (phone.posts || []).find((p) => p.isDrama && !p.isMc);
   const latestRelease = (phone.musicReleases || [])[0];
-  const topNpc = (phone.contacts || [])[0];
+  const topNpc = (phone.contacts || []).find(
+    (c) => c.contactChannel !== 'fan' && c.contactChannel !== 'stranger',
+  );
 
-  if (latestRelease) {
+  // 1. Tin tức thế giới giải trí vận hành độc lập theo đúng khu vực địa lý (KHÔNG xoay quanh Main)
+  const worldHeadlinesByRegion: Record<
+    ShowbizRegionId,
+    Array<{
+      headline: string;
+      subheadline: string;
+      category: ShowbizNewsCategory;
+      outlet: string;
+      byline: string;
+      body: string[];
+      quote: string;
+      chars: string[];
+      views: number;
+      isBreaking?: boolean;
+    }>
+  > = {
+    us_west_global: [
+      {
+        headline: 'Cuộc đua âm nhạc Bờ Tây: Kendrick Lamar & dàn producer Los Angeles khuấy đảo mùa lễ hội',
+        subheadline: 'Các phòng thu lớn từ Inglewood tới West Hollywood kín lịch khi làn sóng album mới chuẩn bị đổ bộ Billboard.',
+        category: 'music',
+        outlet: outlets[0] || 'Variety',
+        byline: 'Los Angeles Music Desk',
+        body: [
+          `Thị trường âm nhạc Los Angeles tuần này ghi nhận loạt động thái dồn dập từ các hãng đĩa lớn như Interscope, Atlantic và Republic trước thềm mùa phát hành cao điểm.`,
+          `Các chuyên gia Billboard nhận định chất liệu West Coast pha trộn R&B tối giản và sản xuất live band đang chiếm ưu thế mạnh trên bảng xếp hạng streaming Bắc Mỹ.`,
+          `Nhiều nghệ sĩ trẻ độc lập tại California cũng đang tận dụng nền tảng phân phối số để đưa demo trực tiếp tới các curator playlist lớn.`,
+        ],
+        quote: '"Los Angeles chưa bao giờ thiếu âm thanh mới — chỉ cần một bản thu đủ chân thật, cả bờ Tây sẽ nhắc tên bạn."',
+        chars: ['Kendrick Lamar', 'Billie Eilish'],
+        views: 218_400,
+        isBreaking: true,
+      },
+      {
+        headline: 'Làn sóng Livestream IRL bùng nổ Hollywood: IShowSpeed & Kai Cenat tái định nghĩa độ phủ sóng giải trí',
+        subheadline: 'Các buổi phát sóng trực tiếp thu hút hàng trăm nghìn người xem đồng thời đang cạnh tranh trực diện với truyền hình truyền thống.',
+        category: 'industry',
+        outlet: outlets[3] || 'Complex',
+        byline: 'Digital Culture Desk',
+        body: [
+          `Chỉ trong 48 giờ qua, các đoạn cắt từ chuỗi IRL stream tại Los Angeles của nhóm creator hàng đầu Mỹ đã thu về hàng chục triệu lượt xem trên YouTube và X.`,
+          `Nhiều hãng đĩa lớn hiện xem việc hợp tác cùng streamer lớn là kênh đẩy viral hiệu quả ngang ngửa radio truyền thống.`,
+        ],
+        quote: '"Một khoảnh khắc tự phát trên livestream giờ có thể đưa một ca khúc lên Viral 50 nhanh hơn cả chiến dịch billboard triệu đô."',
+        chars: ['IShowSpeed', 'Kai Cenat'],
+        views: 174_200,
+      },
+      {
+        headline: 'Thảm đỏ sự kiện Beverly Hills: Xu hướng tối giản cổ điển áp đảo mùa thời trang cuối năm',
+        subheadline: 'Các nhà mốt lớn đồng loạt chọn những gương mặt nghệ sĩ có dấu ấn thẩm mỹ riêng cho chiến dịch mới tại California.',
+        category: 'fashion',
+        outlet: outlets[5] || 'The Hollywood Reporter',
+        byline: 'Style & Culture',
+        body: [
+          `Đêm tiệc điện ảnh & âm nhạc tại Beverly Hills quy tụ hàng loạt đạo diễn, ca sĩ và ngôi sao hạng A với phong cách thanh lịch tiết chế.`,
+          `Giới phê bình thời trang đánh giá xu hướng "quiet luxury" kết hợp streetwear Bờ Tây sẽ tiếp tục thống trị trong hai quý tới.`,
+        ],
+        quote: '"Khí chất tự nhiên trước ống kính luôn bền vững hơn mọi chiêu trò thảm đỏ."',
+        chars: ['Sabrina Carpenter', 'Zendaya'],
+        views: 112_900,
+      },
+    ],
+    us_east_global: [
+      {
+        headline: 'Sân khấu New York rực sáng: Các phòng thu Brooklyn & Manhattan bước vào mùa phát hành cao điểm',
+        subheadline: 'Từ Electric Lady Studios tới các câu lạc bộ indie Brooklyn, làn sóng Pop & Hip-Hop Bờ Đông đang tăng tốc mạnh.',
+        category: 'music',
+        outlet: outlets[0] || 'Billboard',
+        byline: 'NYC Music Bureau',
+        body: [
+          `Lịch biểu diễn tại Madison Square Garden và Barclays Center liên tục báo cháy vé ngay trong ngày mở bán đầu tiên.`,
+          `Các nhà sản xuất tại New York cho biết lượng nghe streaming buổi tối tăng vọt với các ca khúc mang màu sắc đô thị hoài niệm.`,
+        ],
+        quote: '"New York luôn là nơi kiểm chứng bản lĩnh sân khấu khắc nghiệt nhất của mọi nghệ sĩ."',
+        chars: ['Taylor Swift', 'A$AP Rocky'],
+        views: 196_000,
+        isBreaking: true,
+      },
+      {
+        headline: 'Tuần lễ Thời trang & Văn hóa SoHo: Giao điểm mới giữa nghệ sĩ âm nhạc và nhà thiết kế trẻ',
+        subheadline: 'Nhiều buổi trình diễn kết hợp live set đang biến các kho xưởng nghệ thuật tại Manhattan thành tâm điểm truyền thông.',
+        category: 'fashion',
+        outlet: outlets[4] || 'Vulture',
+        byline: 'Culture Desk',
+        body: [
+          `Giới truyền thông New York ghi nhận sự bùng nổ của các pop-up showcase kết hợp ra mắt bộ sưu tập giới hạn và nghe thử album mới.`,
+          `Các thương hiệu lớn ưu tiên những nghệ sĩ có cá tính rõ nét thay vì chỉ chạy theo lượt tương tác ngắn hạn.`,
+        ],
+        quote: '"Âm nhạc và thời trang ở Manhattan vốn luôn chia sẻ chung một nhịp thở."',
+        chars: ['A$AP Rocky', 'Ice Spice'],
+        views: 124_500,
+      },
+    ],
+    global_international: [
+      {
+        headline: 'Báo cáo Streaming Toàn Cầu: Cuộc cạnh tranh khốc liệt ở Top 100 Spotify & YouTube',
+        subheadline: 'Hàng loạt siêu sao Pop, Latin và Hip-Hop giữ ngưỡng hơn 1,4 triệu lượt nghe mỗi ngày để trụ vững Top 100 Global.',
+        category: 'industry',
+        outlet: outlets[0] || 'Billboard',
+        byline: 'Global Charts Desk',
+        body: [
+          `Dữ liệu cập nhật trong tuần cho thấy rào cản để bước vào Top 100 Toàn cầu đang ở mức cao nhất từ trước tới nay.`,
+          `Bên cạnh các tên tuổi kỳ cựu như Taylor Swift, The Weeknd hay Bad Bunny, nhiều nghệ sĩ mới từ Mỹ, Anh và Mỹ Latin đang bứt tốc qua Viral 50.`,
+        ],
+        quote: '"Muốn góp mặt trong Top 100 Global, bài hát cần sức bền thực sự chứ không chỉ cơn sốt một đêm."',
+        chars: ['The Weeknd', 'Taylor Swift'],
+        views: 245_000,
+        isBreaking: true,
+      },
+      {
+        headline: 'Kỷ nguyên Creator Toàn Cầu: MrBeast, IShowSpeed và các sự kiện trực tuyến vượt mốc chục triệu lượt xem',
+        subheadline: 'Ranh giới giữa ngôi sao giải trí truyền thống và nhà sáng tạo nội dung YouTube ngày càng thu hẹp.',
+        category: 'drama',
+        outlet: outlets[3] || 'Variety',
+        byline: 'Creator Economy',
+        body: [
+          `Các giải đấu giao hữu, thử thách quy mô lớn và chuỗi livestream xuyên quốc gia đang trở thành thỏi nam châm hút tài trợ lớn nhất ngành giải trí.`,
+          `Giới phân tích dự báo doanh thu bản quyền và hợp tác thương hiệu của top creator sẽ tiếp tục lập đỉnh mới trong năm nay.`,
+        ],
+        quote: '"Khán giả toàn cầu tìm kiếm cảm giác sống cùng khoảnh khắc theo thời gian thực."',
+        chars: ['MrBeast', 'IShowSpeed'],
+        views: 188_400,
+      },
+    ],
+    kpop_korea: [
+      {
+        headline: 'Đường đua Comeback Seoul nóng rực: Các nhóm nhạc hàng đầu tranh vị trí dẫn đầu Melon Top 100',
+        subheadline: 'Lịch phát hành dày đặc trong tháng khiến các sân khấu âm nhạc cuối tuần và bảng xếp hạng digital biến động từng giờ.',
+        category: 'music',
+        outlet: outlets[0] || 'Soompi',
+        byline: 'Seoul Entertainment Desk',
+        body: [
+          `Nhiều công ty giải trí lớn tại Seoul đồng loạt tung teaser cho đợt quảng bá mới, đẩy nhiệt độ thảo luận trên diễn đàn Hàn Quốc tăng mạnh.`,
+          `Các chuyên gia nhận định yếu tố hát live vững và chất nhạc dễ nghe đại chúng đang là chìa khóa giữ hạng trên Melon.`,
+        ],
+        quote: '"Bám trụ Top 10 Melon đòi hỏi cả fandom hùng hậu lẫn sự đón nhận của công chúng đại chúng."',
+        chars: ['IU', 'aespa'],
+        views: 168_000,
+        isBreaking: true,
+      },
+      {
+        headline: 'Hậu trường Seoul Fashion & Brand Deals: Dàn idol thế hệ mới phủ sóng các nhà mốt xa xỉ',
+        subheadline: 'Các chiến dịch quảng bá khu vực Châu Á - Thái Bình Dương tiếp tục săn đón gương mặt K-Pop có sức ảnh hưởng toàn cầu.',
+        category: 'fashion',
+        outlet: outlets[1] || 'Dispatch Korea',
+        byline: 'Style Bureau',
+        body: [
+          `Từ khu Gangnam tới Seongsu-dong, loạt sự kiện pop-up của các thương hiệu thời trang cao cấp thu hút đông đảo phóng viên và người hâm mộ.`,
+        ],
+        quote: '"Sức ảnh hưởng hình ảnh của nghệ sĩ Hàn Quốc vẫn duy trì độ phủ rộng khắp thị trường quốc tế."',
+        chars: ['BLACKPINK', 'IVE'],
+        views: 118_500,
+      },
+    ],
+    uk_europe: [
+      {
+        headline: 'Làn sóng âm nhạc London & Châu Âu: UK Pop, Drill và Indie cùng bứt tốc trên bảng xếp hạng',
+        subheadline: 'Các đêm diễn tại O2 Arena và Royal Albert Hall liên tục ghi nhận tỷ lệ lấp đầy ấn tượng.',
+        category: 'music',
+        outlet: outlets[0] || 'NME',
+        byline: 'London Music Desk',
+        body: [
+          `Giới phê bình Anh ghi nhận một năm sôi động khi cả nhạc pop đại chúng lẫn các nghệ sĩ rap/electronic độc lập ở London đều tạo dấu ấn rõ nét.`,
+          `Các lễ hội mùa hè tại Anh và Châu Âu đã công bố dàn line-up quy tụ nhiều tên tuổi lớn song hành cùng gương mặt trẻ.`,
+        ],
+        quote: '"London luôn biết cách biến âm thanh đường phố thành xu hướng toàn cầu."',
+        chars: ['Dua Lipa', 'Central Cee'],
+        views: 152_000,
+        isBreaking: true,
+      },
+      {
+        headline: 'Cộng đồng Creator Vương quốc Anh lập kỷ lục mới với các dự án giải trí quy mô sân vận động',
+        subheadline: 'Sidemen cùng các nhóm sáng tạo nội dung trẻ chứng minh sức hút bền bỉ trên YouTube UK.',
+        category: 'industry',
+        outlet: outlets[1] || 'The Guardian Music',
+        byline: 'Media Desk',
+        body: [
+          `Doanh thu từ các sự kiện trực tiếp kết hợp bán vé online của creator Anh đang mở ra mô hình giải trí độc lập đáng chú ý.`,
+        ],
+        quote: '"Sự gắn kết cộng đồng chính là tài sản lớn nhất của thế hệ creator mới."',
+        chars: ['Sidemen', 'KSI'],
+        views: 114_200,
+      },
+    ],
+    jpop_japan: [
+      {
+        headline: 'Đường đua Oricon & Billboard Japan: YOASOBI, Ado và thế hệ nghệ sĩ phòng thu mới thống trị streaming',
+        subheadline: 'Các sân khấu Dome tại Tokyo và Osaka tiếp tục cháy vé cùng sức lan tỏa mạnh từ định dạng hát live một lần.',
+        category: 'music',
+        outlet: outlets[0] || 'Oricon News',
+        byline: 'Tokyo Music Desk',
+        body: [
+          `Thị trường âm nhạc Nhật Bản ghi nhận lượng nghe tăng trưởng ổn định trên cả Spotify Japan lẫn YouTube Music.`,
+          `Nhiều nhạc sĩ tự sản xuất (Vocaloid/Indie producer) đang chuyển mình thành những tên tuổi lớn trên sân khấu quốc tế.`,
+        ],
+        quote: '"Sự cầu toàn trong hòa âm và cấu trúc giai điệu tạo nên bản sắc không thể trộn lẫn của J-Pop."',
+        chars: ['YOASOBI', 'Kenshi Yonezu'],
+        views: 146_000,
+        isBreaking: true,
+      },
+      {
+        headline: 'Văn hóa Livehouse Shibuya & Shimokitazawa: Cái nôi nuôi dưỡng các ban nhạc trẻ Nhật Bản',
+        subheadline: 'Nhiều bản thu live từ sân khấu nhỏ bất ngờ lên xu hướng sau khi được chia sẻ rộng rãi trên mạng xã hội.',
+        category: 'industry',
+        outlet: outlets[1] || 'Natalie Music',
+        byline: 'Live Scene Desk',
+        body: [
+          `Các đêm diễn cuối tuần tại Tokyo tiếp tục là điểm hẹn quen thuộc của giới săn tìm tài năng và khán giả yêu nhạc sống.`,
+        ],
+        quote: '"Mọi nghệ sĩ lớn của Tokyo đều từng bắt đầu từ những sân khấu vài trăm khán giả."',
+        chars: ['Ado', 'Fujii Kaze'],
+        views: 92_400,
+      },
+    ],
+    vpop_vietnam: [
+      {
+        headline: 'Đường đua V-Pop & Streaming cuối tuần: Loạt dự án âm nhạc và live concert sôi động tại TP.HCM & Hà Nội',
+        subheadline: 'Khán giả trẻ ưu tiên những sản phẩm có đầu tư chỉn chu về bản phối lẫn trình diễn sân khấu trực tiếp.',
+        category: 'music',
+        outlet: outlets[0] || 'Billboard Vietnam',
+        byline: 'Ban Âm Nhạc',
+        body: [
+          `Thị trường giải trí Việt Nam tuần này chứng kiến sự cạnh tranh sôi nổi giữa các nghệ sĩ tên tuổi và dàn rapper/ca sĩ thế hệ mới.`,
+          `Các sân khấu lễ hội âm nhạc ngoài trời thu hút hàng chục nghìn khán giả, tạo đòn bẩy mạnh cho lượt nghe trên YouTube và Spotify.`,
+        ],
+        quote: '"Khán giả ngày càng tinh tế, chỉ những sản phẩm thực sự chạm cảm xúc mới trụ vững trên bảng xếp hạng."',
+        chars: ['Sơn Tùng M-TP', 'HIEUTHUHAI'],
+        views: 138_000,
+        isBreaking: true,
+      },
+      {
+        headline: 'Làn sóng Livestream & Content Creator Việt Nam mở rộng hợp tác cùng nghệ sĩ giải trí',
+        subheadline: 'Các buổi trò chuyện đêm khuya và hậu trường sân khấu tiếp tục giữ nhiệt cao trên tab Thịnh hành.',
+        category: 'industry',
+        outlet: outlets[1] || 'L\'OFFICIEL Vietnam',
+        byline: 'Văn hóa Số',
+        body: [
+          `Sự kết hợp giữa streamer kỳ cựu và các ca sĩ, producer trẻ giúp nhiều ca khúc nhanh chóng tiếp cận tệp người nghe mới.`,
+        ],
+        quote: '"Tính gần gũi và phản ứng tự nhiên là điểm cộng lớn giúp nội dung lan tỏa bền vững."',
+        chars: ['MixiGaming', 'Đen Vâu'],
+        views: 98_500,
+      },
+    ],
+  };
+
+  const regionStories =
+    worldHeadlinesByRegion[region] || worldHeadlinesByRegion.us_west_global;
+  regionStories.forEach((st, idx) => {
     articles.push({
-      id: `sb_news_rel_${latestRelease.id}`,
-      headline: `${latestRelease.artistName} gây sốt với "${latestRelease.title}": Phản ứng fan vượt kỳ vọng`,
-      subheadline: `Ngay sau khi ra mắt bản ${latestRelease.releaseType.toUpperCase()} mang màu sắc ${latestRelease.genre}, lượng thảo luận trên MXH đã tăng vọt.`,
-      category: 'music',
-      sourceOutlet: 'Billboard Showbiz VN',
-      authorByline: 'Ban Âm Nhạc',
+      id: `sb_news_world_${region}_${now}_${idx}`,
+      headline: st.headline,
+      subheadline: st.subheadline,
+      category: st.category,
+      sourceOutlet: st.outlet,
+      authorByline: st.byline,
       publishedLabel: clockLabel,
-      readMinutes: 3,
-      bodyParagraphs: [
-        `Không cần chiêu trò ồn ào, "${latestRelease.title}" của ${latestRelease.artistName} (${latestRelease.artistHandle}) nhanh chóng thu về ${formatCompactMediaCount(latestRelease.viewsCount)} lượt xem cùng hàng nghìn bình luận sôi nổi ngay trong ngày phát hành.`,
-        latestRelease.description || `Bản thu mang đậm dấu ấn cá nhân với cách xử lý giai điệu hiện đại, dễ chạm cảm xúc khán giả trẻ.`,
-        latestRelease.fanBuzzSummary || `Nhiều người nghe đánh giá đây là bước chuyển mình đáng chú ý, mở ra khả năng công phá các bảng xếp hạng âm nhạc trong tuần tới.`,
-      ],
-      relatedCharacters: [latestRelease.artistName, mc.realName].filter(Boolean),
-      quoteHighlight: `"Khán giả tìm thấy đúng chất riêng không lẫn vào đâu được trong từng đoạn điệp khúc của ${latestRelease.artistName}."`,
-      thumbnailData: latestRelease.coverAvatarData || mc.avatarData,
-      accentGradient: NEWS_GRADIENTS.music,
-      viewsCount: Math.max(84_000, Math.round(latestRelease.viewsCount * 0.45)),
-      isBreaking: true,
-      createdAt: now,
+      readMinutes: 3 + (idx % 3),
+      bodyParagraphs: st.body,
+      relatedCharacters: st.chars,
+      quoteHighlight: st.quote,
+      thumbnailData: resolveBestThumbnailFromSave(state, phone, st.chars),
+      accentGradient: NEWS_GRADIENTS[st.category],
+      viewsCount: st.views,
+      isBreaking: Boolean(st.isBreaking),
+      createdAt: now - idx * 1200,
     });
-  }
+  });
 
+  // 2. Chỉ đưa tin về bài đăng drama của NPC thật trong save nếu có
   if (dramaPost) {
     articles.push({
       id: `sb_news_post_${dramaPost.id}`,
-      headline: dramaPost.isDrama
-        ? `CĐM dậy sóng trước động thái mới của ${dramaPost.authorName} trên MXH`
-        : `Bài đăng mới của ${dramaPost.authorName} thu hút bão tương tác từ giới giải trí`,
+      headline: `Dư luận ${regionMeta.shortLabel} bàn tán trước động thái mới của ${dramaPost.authorName}`,
       subheadline: dramaPost.content.slice(0, 150),
-      category: dramaPost.isDrama ? 'drama' : 'industry',
-      sourceOutlet: 'Dispatch Entertainment',
-      authorByline: 'Phóng viên Hiện trường',
+      category: 'drama',
+      sourceOutlet: outlets[outlets.length - 1] || 'Entertainment Wire',
+      authorByline: 'Social Desk',
       publishedLabel: clockLabel,
-      readMinutes: 4,
+      readMinutes: 3,
       bodyParagraphs: [
-        `Vào thời điểm ${clockLabel}, tài khoản ${dramaPost.authorName} (${dramaPost.authorHandle}) bất ngờ đăng tải nội dung khiến cộng đồng mạng lập tức chia làm nhiều luồng tranh luận: "${dramaPost.content.slice(0, 220)}".`,
-        `Chỉ trong thời gian ngắn, bài viết đã ghi nhận ${formatCompactMediaCount(dramaPost.likes)} lượt thích và ${dramaPost.comments?.length || 0} bình luận nổi bật từ cả fan lẫn các tài khoản giải trí.`,
-        `Giới quan sát nhận định diễn biến này có thể kéo theo những màn đáp trả hoặc động thái bất ngờ tiếp theo từ các nhân vật liên quan.`,
+        `Vào thời điểm ${clockLabel}, tài khoản ${dramaPost.authorName} (${dramaPost.authorHandle}) đăng tải chia sẻ thu hút nhiều luồng ý kiến trái chiều: "${dramaPost.content.slice(0, 220)}".`,
+        `Bài viết hiện đạt ${formatCompactMediaCount(dramaPost.likes)} lượt thích cùng nhiều bình luận bàn tán từ cộng đồng yêu giải trí.`,
       ],
-      relatedCharacters: [dramaPost.authorName, mc.name].filter(Boolean),
-      quoteHighlight: `"Một bài đăng tưởng như vu vơ lại đủ sức xoay chuyển toàn bộ cục diện dư luận tối nay."`,
+      relatedCharacters: [dramaPost.authorName],
+      quoteHighlight: `"Một dòng trạng thái ngắn ngủi nhưng lập tức châm ngòi cho cuộc tranh luận sôi nổi trên mạng xã hội."`,
       thumbnailData: dramaPost.imageData || dramaPost.authorAvatarData,
-      accentGradient: dramaPost.isDrama ? NEWS_GRADIENTS.drama : NEWS_GRADIENTS.industry,
-      viewsCount: Math.max(62_000, dramaPost.likes * 6 + 18_000),
-      isBreaking: Boolean(dramaPost.isDrama),
-      createdAt: now - 1000,
+      accentGradient: NEWS_GRADIENTS.drama,
+      viewsCount: Math.max(42_000, dramaPost.likes * 5 + 14_000),
+      isBreaking: false,
+      createdAt: now - 3500,
     });
   }
 
-  articles.push({
-    id: `sb_news_story_${now}`,
-    headline: topNpc
-      ? `Phỏng vấn độc quyền: ${topNpc.name} nói gì về lịch trình gần đây cùng ${mc.name}?`
-      : `Tiêu điểm Showbiz: Lịch trình kín tiếng và bước đi tiếp theo của ${mc.name}`,
-    subheadline: latestSceneText
-      ? `${latestSceneText.slice(0, 155)}...`
-      : `Giới truyền thông đồng loạt đổ dồn sự chú ý vào những chuyển động mới nhất xoay quanh ${mc.name}.`,
-    category: 'interview',
-    sourceOutlet: 'StarVibe Magazine',
-    authorByline: 'Biên tập viên Văn hóa',
-    publishedLabel: clockLabel,
-    readMinutes: 5,
-    bodyParagraphs: [
-      `Trong buổi trò chuyện nhanh bên lề sự kiện lúc ${clockLabel}, những câu chuyện xoay quanh ${mc.name}${topNpc ? ` và ${topNpc.name}` : ''} tiếp tục trở thành tâm điểm được giới phóng viên săn đón.`,
-      latestSceneText
-        ? `Theo ghi nhận từ những diễn biến mới nhất: ${latestSceneText.slice(0, 320)}`
-        : `Dù giữ lịch trình khá kín tiếng, mỗi lần xuất hiện của ${mc.name} đều nhanh chóng lọt top chủ đề nóng trên các diễn đàn giải trí.`,
-      `PV: "Kế hoạch lớn tiếp theo trong thời gian tới là gì?" — Đại diện ekip cho biết mọi bất ngờ đang được chuẩn bị kỹ lưỡng và sẽ sớm công bố với người hâm mộ.`,
-    ],
-    relatedCharacters: [mc.name, topNpc?.name || ''].filter(Boolean),
-    quoteHighlight: `"Áp lực dư luận luôn ở đó, nhưng sản phẩm và bản lĩnh trên sân khấu mới là câu trả lời thuyết phục nhất."`,
-    thumbnailData: resolveBestThumbnailFromSave(state, phone, [topNpc?.name || '', mc.name]),
-    accentGradient: NEWS_GRADIENTS.interview,
-    viewsCount: 54_800,
-    createdAt: now - 2000,
-  });
+  // 3. Nếu có NPC nổi bật trong save, thêm 1 tin phỏng vấn về chính NPC đó (KHÔNG ép dính Main)
+  if (topNpc) {
+    articles.push({
+      id: `sb_news_npc_${topNpc.id}_${now}`,
+      headline: `Góc trò chuyện cùng ${topNpc.name}: Dự án mới và nhịp sống tại ${regionMeta.hubs[0] || regionMeta.shortLabel}`,
+      subheadline: `${topNpc.name} chia sẻ về lịch trình làm việc gần đây cùng kỳ vọng cho chặng đường sắp tới.`,
+      category: 'interview',
+      sourceOutlet: outlets[1] || 'Rolling Stone',
+      authorByline: 'Feature Interview',
+      publishedLabel: clockLabel,
+      readMinutes: 4,
+      bodyParagraphs: [
+        `Trong cuộc phỏng vấn ngắn bên lề lịch trình lúc ${clockLabel}, ${topNpc.name}${topNpc.role ? ` (${topNpc.role})` : ''} cho biết bản thân đang dồn toàn lực cho các dự án chất lượng hơn là chạy theo ồn ào.`,
+        `Các đồng nghiệp trong giới tại ${regionMeta.hubs[0] || regionMeta.shortLabel} đánh giá cao sự tập trung và phong độ ổn định của ${topNpc.name} suốt thời gian qua.`,
+      ],
+      relatedCharacters: [topNpc.name],
+      quoteHighlight: `"Sản phẩm tốt và thái độ làm nghề nghiêm túc mới là thứ giữ khán giả ở lại lâu dài."`,
+      thumbnailData: topNpc.avatarData,
+      accentGradient: NEWS_GRADIENTS.interview,
+      viewsCount: Math.max(28_000, Math.round((topNpc.followers || 200_000) * 0.08)),
+      createdAt: now - 4500,
+    });
+  }
 
-  articles.push({
-    id: `sb_news_fashion_${now}`,
-    headline: `Góc thời trang & ống kính paparazzi: Gu ăn mặc nổi bật của dàn sao tuần này`,
-    subheadline: `Phong cách tối giản pha chất đường phố cao cấp đang phủ sóng từ phòng thu đến thảm đỏ sự kiện.`,
-    category: 'fashion',
-    sourceOutlet: 'Vogue Street Insider',
-    authorByline: 'Stylist Desk',
-    publishedLabel: clockLabel,
-    readMinutes: 3,
-    bodyParagraphs: [
-      `Bên cạnh âm nhạc và drama hậu trường, phong cách xuất hiện đời thường của ${mc.name} cùng giới nghệ sĩ trẻ đang tạo nên làn sóng tìm kiếm phụ kiện trên các nền tảng mua sắm.`,
-      `Các thương hiệu lớn cũng bắt đầu theo sát độ thảo luận tự nhiên của từng nghệ sĩ để chuẩn bị cho mùa chiến dịch quảng bá sắp tới.`,
-    ],
-    relatedCharacters: [mc.name],
-    thumbnailData: mc.avatarData,
-    accentGradient: NEWS_GRADIENTS.fashion,
-    viewsCount: 31_400,
-    createdAt: now - 3000,
-  });
+  // 4. CHỈ thêm 1 bài về Main nếu Main THỰC SỰ có sản phẩm phát hành đủ chú ý hoặc fame cao
+  if (latestRelease && (fame.canEnterTopTrending || latestRelease.viewsCount >= 25_000)) {
+    const lyricSummary = analyzeReleaseLyrics(latestRelease);
+    const quoteLine = lyricSummary.highlightedQuotes[0];
+    articles.push({
+      id: `sb_news_rel_${latestRelease.id}`,
+      headline: `${latestRelease.artistName} giới thiệu "${latestRelease.title}": Điểm sáng mới trong dòng ${latestRelease.genre}`,
+      subheadline: `Bản ${latestRelease.releaseType.toUpperCase()} đang nhận phản hồi tích cực từ người nghe với ${formatCompactMediaCount(latestRelease.viewsCount)} lượt xem.`,
+      category: 'music',
+      sourceOutlet: outlets[2] || 'Pitchfork',
+      authorByline: 'New Music Radar',
+      publishedLabel: clockLabel,
+      readMinutes: 3,
+      bodyParagraphs: [
+        `Sản phẩm "${latestRelease.title}" của ${latestRelease.artistName} (${latestRelease.artistHandle}) ghi nhận ${formatCompactMediaCount(latestRelease.viewsCount)} lượt xem và phản hồi tự nhiên từ cộng đồng yêu nhạc ${regionMeta.shortLabel}.`,
+        quoteLine
+          ? `Điểm nhấn được nhiều người nghe nhắc lại nằm ở đoạn ${lyricSummary.focusPresetLabel} với câu hát "${quoteLine}", mang đậm ${lyricSummary.moodTags[0] || 'cảm xúc riêng'}.`
+          : latestRelease.description || `Bản thu cho thấy định hướng âm nhạc rõ ràng và cách xử lý vocal gọn gàng.`,
+      ],
+      relatedCharacters: [latestRelease.artistName, mc.name].filter(Boolean),
+      quoteHighlight: quoteLine
+        ? `"${quoteLine}" — câu hát đang được cộng đồng người nghe nhắc lại nhiều nhất từ "${latestRelease.title}".`
+        : `"Một bước tiến đáng ghi nhận về màu sắc âm nhạc của ${latestRelease.artistName}."`,
+      thumbnailData: latestRelease.coverAvatarData || mc.avatarData,
+      accentGradient: NEWS_GRADIENTS.music,
+      viewsCount: Math.max(18_000, Math.round(latestRelease.viewsCount * 0.35)),
+      isBreaking: fame.tier === 'star' || fame.tier === 'superstar',
+      createdAt: now - 5200,
+    });
+  }
 
   return articles;
 }
@@ -2106,6 +2971,10 @@ export async function refreshShowbizNewsWithAi(
   const runtime = resolveShowbizPhoneRuntimeSummary(state.config);
   const clockLabel = getStoryClockCompactLabel(state);
   const now = Date.now();
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+  const mc = getShowbizMcProfile(state);
+  const fame = evaluateMainShowbizFame(state, { ...phone, activeRegion: region });
 
   if (!runtime.isReady) {
     const fallback = buildFallbackNewsArticles(state, phone);
@@ -2113,7 +2982,7 @@ export async function refreshShowbizNewsWithAi(
       ok: true,
       articles: fallback,
       usedAi: false,
-      note: 'Đã tổng hợp bản tin Showbiz từ diễn biến truyện và MXH hiện tại.',
+      note: `Đã tổng hợp bản tin giải trí khu vực ${regionMeta.shortLabel} cân bằng & thực tế.`,
     };
   }
 
@@ -2121,17 +2990,26 @@ export async function refreshShowbizNewsWithAi(
     const effectiveState = buildShowbizPhoneEffectiveState(state);
     const context = buildCompactStoryContext(state, phone);
     const prompt = [
-      `Hãy đóng vai tòa soạn báo giải trí chuyên nghiệp và tổng hợp 5–6 bài báo "Tin tức Showbiz" mới nhất vào thời điểm ${clockLabel}, dựa TRỰC TIẾP trên diễn biến câu chuyện chính, bài đăng/drama MXH, sản phẩm âm nhạc và các nhân vật trong save.`,
-      `Yêu cầu đa dạng thể loại: ít nhất 1 bài drama/tin nóng (category:"drama"), 1–2 bài phỏng vấn nghệ sĩ có hỏi-đáp ngắn (category:"interview"), 1 bài âm nhạc/sản phẩm (category:"music"), và tin hậu trường/thời trang (category:"fashion" hoặc "industry").`,
-      `Mỗi bài cần có tiêu đề sắc nét kiểu báo showbiz, sapo ngắn, 3–4 đoạn nội dung chi tiết đọc đã mắt, 1 câu trích dẫn đắt giá (quoteHighlight), danh sách nhân vật liên quan (relatedCharacters) để tự khớp ảnh đại diện/thumbnail, và 1 gợi ý ảnh ngắn tiếng Anh (thumbnailPrompt).`,
+      `Hãy đóng vai hệ thống tòa soạn giải trí tại khu vực "${regionMeta.label}" (${regionMeta.mediaOutlets.join(', ')}) và tổng hợp 5–6 bài báo "Tin tức Giải trí & Showbiz" lúc ${clockLabel}.`,
+      `NGUYÊN TẮC CÂN BẰNG THẾ GIỚI & ĐÚNG KHU VỰC (BẮT BUỘC):`,
+      `- 100% tòa soạn, nghệ sĩ, streamer, sự kiện, địa danh PHẢI bám đúng thị trường "${regionMeta.label}" (${regionMeta.hubs.join(', ')}).`,
+      region !== 'vpop_vietnam'
+        ? `- TUYỆT ĐỐI KHÔNG đưa báo chí hay nghệ sĩ Việt Nam (Kenh14, Billboard Vietnam, Sơn Tùng, HIEUTHUHAI...) vào bản tin của thị trường "${regionMeta.shortLabel}"!`
+        : `- Bám sát hệ sinh thái truyền thông & showbiz Việt Nam.`,
+      `- KHÔNG ĐƯỢC biến Main (${mc.name}) thành trung tâm của mọi bản tin! Thế giới giải trí ngoài đời luôn vận hành độc lập: ÍT NHẤT 4/6 bài phải viết về nghệ sĩ/nhóm nhạc/streamer/hãng đĩa/sự kiện/thời trang lớn của thị trường "${regionMeta.shortLabel}" hoặc các NPC khác.`,
+      fame.canEnterTopTrending || (phone.musicReleases || []).length > 0
+        ? `- Chỉ được dành tối đa 1 bài nhắc đến ${mc.name} NẾU trong ngữ cảnh thực sự có sản phẩm/sự kiện công khai đáng chú ý liên quan đến ${mc.name} (đúng tầm ${fame.tierLabel}, không tâng bốc quá đà).`
+        : `- Main hiện ở mức ${fame.tierLabel} và chưa có biến cố công khai lớn: KHÔNG viết bài báo về Main; hãy dành toàn bộ bản tin cho thế giới showbiz & các NPC khác.`,
+      `- Đa dạng thể loại: music, industry, interview, fashion, drama.`,
+      `- Dùng tiếng Việt tự nhiên cho nội dung báo chí, giữ nguyên tên riêng nghệ sĩ/tòa soạn/địa danh quốc tế.`,
       `Chỉ trả về JSON thuần theo cấu trúc:`,
-      `{"articles":[{"headline":"...","subheadline":"...","category":"drama|interview|music|fashion|industry","sourceOutlet":"Dispatch Showbiz|StarDaily|Vibe Magazine|Billboard Insider","authorByline":"Tên phóng viên","publishedLabel":"${clockLabel}","readMinutes":3,"bodyParagraphs":["Đoạn 1...","Đoạn 2...","Đoạn 3..."],"relatedCharacters":["Tên NV 1"],"quoteHighlight":"Câu trích dẫn nổi bật","thumbnailPrompt":"editorial press photo of ...","viewsCount":95000,"isBreaking":true}]}`,
+      `{"articles":[{"headline":"...","subheadline":"...","category":"drama|interview|music|fashion|industry","sourceOutlet":"${regionMeta.mediaOutlets[0] || 'Variety'}","authorByline":"Tên phóng viên","publishedLabel":"${clockLabel}","readMinutes":3,"bodyParagraphs":["Đoạn 1...","Đoạn 2...","Đoạn 3..."],"relatedCharacters":["Tên NV 1"],"quoteHighlight":"Câu trích dẫn nổi bật","thumbnailPrompt":"editorial press photo of ...","viewsCount":95000,"isBreaking":true}]}`,
       ``,
       context,
     ].join('\n');
 
     const res = await callAiJsonOrTextDetailed(effectiveState, prompt, {
-      systemPrompt: `Bạn là Tổng biên tập ứng dụng Tin tức Showbiz hiện đại. Tổng hợp chính xác sự kiện từ truyện chính và MXH thành bài báo chân thực, hấp dẫn, không bịa yếu tố siêu nhiên hay cổ trang. ${SHOWBIZ_BOUNDARY_RULE}`,
+      systemPrompt: `Bạn là Tổng biên tập ứng dụng Tin tức Giải trí hiện đại khu vực ${regionMeta.label}. Thế giới vận hành độc lập, không xoay quanh nhân vật chính nếu chưa có sự kiện thật. ${SHOWBIZ_BOUNDARY_RULE}`,
       taskSlot: 'showbizPhone',
       timeoutMs: 48000,
       maxTokens: 2200,
@@ -2302,9 +3180,30 @@ export function buildMusicReleaseStoryBridgePrompt(
     .map((c) => `- ${c.authorName} (${c.badgeLabel || c.tone}): "${c.text}"`)
     .join('\n');
 
+  const epTracks = Array.isArray(release.tracks) ? release.tracks : [];
+  const epTracklistSummary =
+    epTracks.length > 0
+      ? `Tracklist (${epTracks.length} ca khúc):\n` +
+        epTracks
+          .slice(0, 12)
+          .map((t) => {
+            const num = String(t.trackNumber).padStart(2, '0');
+            const feat = t.featuredArtist ? ` feat. ${t.featuredArtist}` : '';
+            const focusLine = (t.lyricBarFocusText || '')
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .slice(0, 2)
+              .join(' / ');
+            return `  #${num} "${t.title}"${feat}${focusLine ? ` — "${focusLine.slice(0, 110)}"` : ''}`;
+          })
+          .join('\n')
+      : '';
+
   if (focus === 'comments') {
     return [
-      `${mcName} mở ứng dụng Video & Âm nhạc trên điện thoại xem luồng bình luận thời gian thực của fan MXH idol dưới sản phẩm "${release.title}" (${release.releaseType.toUpperCase()} · ${release.genre}, hiện đạt ${formatCompactMediaCount(release.viewsCount)} lượt xem và ${formatCompactMediaCount(release.likesCount)} lượt thích).`,
+      `${mcName} mở ứng dụng Video & Âm nhạc trên điện thoại xem luồng bình luận thời gian thực của fan MXH idol dưới sản phẩm "${release.title}" (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} bài` : ''} · ${release.genre}, hiện đạt ${formatCompactMediaCount(release.viewsCount)} lượt xem và ${formatCompactMediaCount(release.likesCount)} lượt thích).`,
+      epTracklistSummary,
       release.fanBuzzSummary ? `Tình hình dư luận: ${release.fanBuzzSummary}` : '',
       topComments ? `Một số bình luận nổi bật của fan & cộng đồng mạng:\n${topComments}` : '',
       `Hãy tiếp diễn mạch truyện chính theo bối cảnh hiện tại của ${mcName}, khắc họa phản ứng tự nhiên của ${mcName} và những người xung quanh trước làn sóng bình luận này.`,
@@ -2314,8 +3213,9 @@ export function buildMusicReleaseStoryBridgePrompt(
   }
 
   return [
-    `${mcName} (tài khoản ${release.artistName} ${release.artistHandle}) vừa đăng tải sản phẩm âm nhạc mới "${release.title}" (${release.releaseType.toUpperCase()} · thể loại ${release.genre}) lên nền tảng Video & Âm nhạc.`,
-    release.description ? `Nội dung / concept bài nhạc: ${release.description.slice(0, 260)}` : '',
+    `${mcName} (tài khoản ${release.artistName} ${release.artistHandle}) vừa đăng tải sản phẩm âm nhạc mới "${release.title}" (${release.releaseType.toUpperCase()}${epTracks.length > 0 ? ` · ${epTracks.length} track` : ''} · thể loại ${release.genre}) lên nền tảng Video & Âm nhạc.`,
+    release.description ? `Nội dung / concept chung: ${release.description.slice(0, 260)}` : '',
+    epTracklistSummary,
     `Hiện sản phẩm đang đạt ${formatCompactMediaCount(release.viewsCount)} lượt xem, ${formatCompactMediaCount(release.likesCount)} tim${release.trendingRank ? `, giữ hạng #${release.trendingRank} Top Trending` : ''}.`,
     topComments ? `Phản ứng ban đầu từ fan MXH idol:\n${topComments}` : '',
     `Hãy diễn giải sự kiện ra mắt sản phẩm âm nhạc này và dư âm thực tế của nó vào thẳng mạch truyện chính, bám sát bối cảnh và nhân vật đang có mặt quanh ${mcName}.`,

@@ -22,6 +22,7 @@ import type {
   CharacterPersonalAssets,
   CharacterPortrait,
   CharacterPresetFileV1,
+  CharacterStartingStats,
   CharacterStateSnapshot,
   CompanionProfile,
   ContextConfig,
@@ -29,6 +30,7 @@ import type {
   PlayerInfo,
   PortraitBankConfig,
   ShowbizPhoneState,
+  ShowbizRegionId,
   Turn,
   ViewName,
   WorldGenreId,
@@ -64,6 +66,7 @@ import {
   revokeMediaKey,
 } from '../utils/mediaMemoryManager';
 import { CharacterPersonalAssetsEditor } from './CharacterPersonalAssetsEditor';
+import { CharacterRegionAndStatsEditor } from './CharacterRegionAndStatsEditor';
 import {
   ContextCharacterControlPanel,
   type ControlViewMode,
@@ -318,6 +321,12 @@ export function ContextView({
   const [mcDescDraft, setMcDescDraft] = useState(player?.description || '');
   const [mcRulesDraft, setMcRulesDraft] = useState(player?.personalRules || '');
   const [mcAvatarDraft, setMcAvatarDraft] = useState(player?.avatarData || '');
+  const [mcRegionDraft, setMcRegionDraft] = useState<
+    ShowbizRegionId | undefined
+  >(player?.region || showbizPhone?.activeRegion || world?.region);
+  const [mcStartingStatsDraft, setMcStartingStatsDraft] = useState<
+    CharacterStartingStats | undefined
+  >(player?.startingStats);
   const [mcAssetsDraft, setMcAssetsDraft] = useState<CharacterPersonalAssets>(() =>
     mergePersonalAssetsWithEconomy(player?.assets, showbizPhone?.economy),
   );
@@ -342,10 +351,21 @@ export function ContextView({
     setMcDescDraft(player?.description || '');
     setMcRulesDraft(player?.personalRules || '');
     setMcAvatarDraft(player?.avatarData || mainPortraitAvatar || '');
+    setMcRegionDraft(
+      player?.region || showbizPhone?.activeRegion || world?.region,
+    );
+    setMcStartingStatsDraft(player?.startingStats);
     setMcAssetsDraft(
       mergePersonalAssetsWithEconomy(player?.assets, showbizPhone?.economy),
     );
-  }, [player, showbizPhone?.customHandle, showbizPhone?.economy, mainPortraitAvatar]);
+  }, [
+    player,
+    world?.region,
+    showbizPhone?.activeRegion,
+    showbizPhone?.customHandle,
+    showbizPhone?.economy,
+    mainPortraitAvatar,
+  ]);
 
   const liveMcTotals = useMemo(
     () => computePersonalAssetsTotals(mcAssetsDraft),
@@ -366,12 +386,14 @@ export function ContextView({
         description: mcDescDraft.trim() || undefined,
         personalRules: mcRulesDraft.trim() || undefined,
         avatarData: mcAvatarDraft.trim() || undefined,
+        region: mcRegionDraft,
+        startingStats: mcStartingStatsDraft,
         assets: normalizedAssets,
       },
       true,
     );
     setCharPresetMsg({
-      text: 'Đã lưu hồ sơ Nhân vật chính & đồng bộ Tài sản riêng (BĐS · Garage) với Showbiz Phone.',
+      text: 'Đã lưu hồ sơ Nhân vật chính, khu vực, chỉ số khởi đầu & đồng bộ Tài sản riêng với Showbiz Phone.',
     });
   };
 
@@ -402,6 +424,8 @@ export function ContextView({
         personalRules: mcRulesDraft,
         absentAtStart: player?.absentAtStart,
         avatarData: mcAvatarDraft || mainPortraitAvatar || '',
+        region: mcRegionDraft,
+        startingStats: mcStartingStatsDraft,
         assets: mergedAssets,
         startingNpcs,
         worldName: world?.name,
@@ -455,6 +479,8 @@ export function ContextView({
             description: ch.description,
             personalRules: ch.personalRules,
             avatarData: safeAvatar || ch.avatarData,
+            region: ch.region || parsed.preset.meta?.region,
+            startingStats: ch.startingStats,
             assets: normalizePersonalAssets(ch.assets),
             absentAtStart: ch.absentAtStart,
           },
@@ -1282,6 +1308,14 @@ export function ContextView({
                       <span>Chọn ảnh</span>
                     </button>
                   </div>
+
+                  <CharacterRegionAndStatsEditor
+                    region={mcRegionDraft}
+                    onChangeRegion={setMcRegionDraft}
+                    startingStats={mcStartingStatsDraft}
+                    onChangeStartingStats={setMcStartingStatsDraft}
+                    compact
+                  />
 
                   <CharacterPersonalAssetsEditor
                     value={mcAssetsDraft}

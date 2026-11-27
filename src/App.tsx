@@ -6570,6 +6570,12 @@ export default function App() {
           ? { personalRules: payload.mc.personalRules }
           : {}),
         ...(payload.mc.avatarData ? { avatarData: payload.mc.avatarData } : {}),
+        ...(payload.mc.region || payload.region
+          ? { region: payload.mc.region || payload.region }
+          : {}),
+        ...(payload.mc.startingStats
+          ? { startingStats: payload.mc.startingStats }
+          : {}),
         ...(payload.mc.assets
           ? { assets: normalizePersonalAssets(payload.mc.assets) }
           : {}),
@@ -6580,6 +6586,9 @@ export default function App() {
         name: payload.worldName,
         genre: payload.genre,
         genreLabel: payload.genreLabel,
+        ...(payload.region || payload.mc.region
+          ? { region: payload.region || payload.mc.region }
+          : {}),
         setting: payload.setting || undefined,
         rules: payload.rules || undefined,
         atmosphere: payload.atmosphere || undefined,
@@ -6920,9 +6929,50 @@ export default function App() {
             )
           : curPhone.economy;
 
+        const regionChanged =
+          Boolean(nextPlayer.region) && nextPlayer.region !== curPhone.activeRegion;
+        const statsChanged =
+          Boolean(nextPlayer.startingStats) &&
+          JSON.stringify(nextPlayer.startingStats) !==
+            JSON.stringify(prev.player?.startingStats);
+
         const nextPhone: ShowbizPhoneState = {
           ...curPhone,
           ...(nextPlayer.handle ? { customHandle: nextPlayer.handle } : {}),
+          ...(nextPlayer.region ? { activeRegion: nextPlayer.region } : {}),
+          ...(statsChanged && nextPlayer.startingStats
+            ? {
+                manualStatsOverride: {
+                  instaFollowers: nextPlayer.startingStats.instaFollowers ?? 0,
+                  youtubeSubscribers:
+                    nextPlayer.startingStats.youtubeSubscribers ?? 0,
+                  spotifyMonthlyListeners:
+                    nextPlayer.startingStats.spotifyMonthlyListeners ?? 0,
+                },
+                creatorStats: {
+                  ...(curPhone.creatorStats || {
+                    instaFollowers: nextPlayer.startingStats.instaFollowers ?? 0,
+                    youtubeSubscribers:
+                      nextPlayer.startingStats.youtubeSubscribers ?? 0,
+                    lastSyncedAt: Date.now(),
+                  }),
+                  instaFollowers: nextPlayer.startingStats.instaFollowers ?? 0,
+                  youtubeSubscribers:
+                    nextPlayer.startingStats.youtubeSubscribers ?? 0,
+                  spotifyMonthlyListeners:
+                    nextPlayer.startingStats.spotifyMonthlyListeners ?? 0,
+                  activeRegion: nextPlayer.region || curPhone.activeRegion,
+                  lastSyncedAt: Date.now(),
+                },
+              }
+            : {}),
+          ...(regionChanged
+            ? {
+                youtubeSubLeaderboard: [],
+                spotifyCharts: undefined,
+                oneTapSyncSaveFingerprint: undefined,
+              }
+            : {}),
           ...(syncedEconomy ? { economy: syncedEconomy } : {}),
         };
 
@@ -6978,6 +7028,10 @@ export default function App() {
         ...(safeAvatar || ch.avatarData
           ? { avatarData: safeAvatar || ch.avatarData }
           : {}),
+        ...(ch.region || preset.meta?.region
+          ? { region: ch.region || preset.meta?.region }
+          : {}),
+        ...(ch.startingStats ? { startingStats: ch.startingStats } : {}),
         assets: normalizePersonalAssets(ch.assets),
         absentAtStart: Boolean(ch.absentAtStart),
       };

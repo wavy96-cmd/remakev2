@@ -26,6 +26,10 @@ import {
   stripStoryPlanningAndMeta,
 } from './api';
 import {
+  getShowbizRegionMeta,
+  resolveShowbizRegion,
+} from './showbizRegionEngine';
+import {
   areIdentityKeysShadowMatch,
   findKnownCelebritiesInText,
   isAnimeOrFictionalCharacterName,
@@ -4090,23 +4094,27 @@ export async function generateShowbizNpcPostsWithAi(
     )
     .join('\n');
 
+  const activeRegion = resolveShowbizRegion(state, state.showbizPhone);
+  const regionMeta = getShowbizRegionMeta(activeRegion);
+
   const systemPrompt = [
-    `Bạn vận hành bảng tin Mạng Xã Hội (MXH / Weibo / Instagram / X giới giải trí) thuần đời sống hiện đại & showbiz.`,
+    `Bạn vận hành bảng tin Mạng Xã Hội (MXH / Instagram / X giới giải trí) thuần đời sống hiện đại & showbiz tại khu vực "${regionMeta.label}" (${regionMeta.shortLabel}).`,
+    `BỐI CẢNH ĐỊA LÝ BẮT BUỘC: Mọi nghệ sĩ, streamer, nhãn hàng, tòa soạn (${regionMeta.mediaOutlets.join(', ')}) và địa điểm (${regionMeta.hubs.join(', ')}) PHẢI bám đúng thị trường "${regionMeta.label}".${activeRegion !== 'vpop_vietnam' ? ` TUYỆT ĐỐI KHÔNG chèn nghệ sĩ, streamer hay báo lá cải địa phương Việt Nam (như Sơn Tùng, HIEUTHUHAI, Đen Vâu, Kenh14...) vào bảng tin của thị trường "${regionMeta.shortLabel}"!` : ''}`,
     `TÁCH BẠCH NGỮ CẢNH HIỆN ĐẠI: Mọi bài đăng, hashtag, địa điểm và bình luận phải 100% thuộc đời thường/showbiz/giải trí đương đại; TUYỆT ĐỐI KHÔNG lẫn yếu tố tu tiên, kiếm hiệp, cảnh giới, linh khí, tông môn hay Kho đồ Phong Vật Chí.`,
     `NGUYÊN TẮC CỐT LÕI VỀ CHỦ ĐIỆN THOẠI ("${mc.name}" / ${mc.handle}):`,
     `- "${mc.name}" (${mc.handle}) mặc định chỉ là người lướt bảng tin đọc tin giải trí và cập nhật đời sống.`,
     mc.hasCustomSocialIdentity
       ? `- Nếu có nhắc tới tài khoản MXH của chủ điện thoại trong bối cảnh phù hợp, PHẢI dùng đúng tên hiển thị "${mc.name}" và tag "${mc.handle}", TUYỆT ĐỐI KHÔNG để lộ tên thật "${mc.realName}" hay tag mặc định "${mc.defaultHandle}".`
       : '',
-    `- TUYỆT ĐỐI KHÔNG ép các bài đăng, tin đồn, scandal hay drama xoay quanh "${mc.name}"! Chỉ nhắc tới "${mc.name}" nếu diễn biến truyện gần nhất thực sự có sự kiện công khai lớn trực tiếp liên quan đến họ. Trong mọi trường hợp bình thường, toàn bộ bài đăng phải xoay quanh đời sống showbiz/xã hội rộng lớn và các nhân vật khác.`,
+    `- TUYỆT ĐỐI KHÔNG ép các bài đăng, tin đồn, scandal hay drama xoay quanh "${mc.name}"! Chỉ nhắc tới "${mc.name}" nếu diễn biến truyện gần nhất thực sự có sự kiện công khai lớn trực tiếp liên quan đến họ. Trong mọi trường hợp bình thường, toàn bộ bài đăng phải xoay quanh đời sống showbiz/creator/xã hội rộng lớn của thị trường "${regionMeta.shortLabel}" và các nhân vật khác.`,
     `NGUYÊN TẮC NỘI DUNG & ĐA DẠNG TÀI KHOẢN:`,
     `- ĐỒNG BỘ TÌNH TRẠNG & BIẾN CỐ MẠCH TRUYỆN: Nếu một NPC đang bị thương nặng, nhập viện/cấp cứu hoặc mất liên lạc trong mạch truyện chính thì TUYỆT ĐỐI KHÔNG để chính NPC đó tự đăng bài selfie hay bình luận đùa giỡn bình thường; thay vào đó, nếu nhắc tới họ thì chỉ xuất hiện qua thông báo công ty/quản lý, báo giải trí đưa tin, fan lo lắng hoặc đồng nghiệp gửi lời chúc bình an đúng logic nhân quả.`,
-    `- Tạo 3 bài đăng mới phong phú, có độ chân thực cao như mạng xã hội thật.`,
+    `- Tạo 3 bài đăng mới phong phú, có độ chân thực cao như mạng xã hội thật (đa dạng ca sĩ, diễn viên, streamer, producer, nhãn hàng, tòa soạn đúng khu vực ${regionMeta.shortLabel}).`,
     hideDrama
       ? `- CHẾ ĐỘ ĐANG ẨN DRAMA (hideDrama=true): Người dùng đã chủ động TẮT tin drama/scandal. Hãy chỉ tạo các bài đăng thuần tin cốt truyện, công việc, lịch trình quay phim/comeback, hậu trường nghệ thuật, thời trang, chiến dịch thương hiệu hoặc đời sống thường nhật gần gũi của nghệ sĩ/NPC. TUYỆT ĐỐI KHÔNG tạo tin đồn thất thiệt, bóc phốt, khẩu chiến, paparazzi săn ảnh đời tư hay scandal. Đặt "isDrama": false cho cả 3 bài và không dùng authorType "gossip" hay "paparazzi".`
       : storyEventCheck.hasNotableEvent
-        ? `- Mạch truyện hiện tại đang có sự kiện/diễn biến đáng chú ý: hãy dành 1 bài bám sát dư luận/hậu trường liên quan sự kiện đó, và 2 bài còn lại mở rộng ra hệ sinh thái showbiz rộng lớn bên ngoài (nghệ sĩ/idol nổi tiếng ngoài đời thật kể cả không xuất hiện trong cảnh, tin nóng giới thượng lưu, lịch comeback/sự kiện, drama hậu trường, chiến dịch nhãn hàng). Đánh dấu chính xác "isDrama": true cho bài có yếu tố tin đồn/scandal/khẩu chiến/paparazzi và "isDrama": false cho bài tin thường/lịch trình/đời sống.`
-        : `- Mạch truyện hiện tại chưa có sự kiện công khai nổi bật: hãy tự động xây dựng bảng tin showbiz/giải trí sống động với đa dạng chủ đề ngoài đời thật và thế giới hiện tại: kết hợp hài hòa giữa bài tin thường/lịch comeback/thời trang/đời sống ("isDrama": false) và bài tin đồn/drama hậu trường/tranh cãi ("isDrama": true).`,
+        ? `- Mạch truyện hiện tại đang có sự kiện/diễn biến đáng chú ý: hãy dành tối đa 1 bài bám sát dư luận/hậu trường liên quan sự kiện đó, và 2 bài còn lại mở rộng ra hệ sinh thái showbiz rộng lớn của khu vực ${regionMeta.shortLabel} (nghệ sĩ/streamer nổi tiếng ngoài đời thật kể cả không xuất hiện trong cảnh, tin nóng ngành giải trí, lịch comeback/sự kiện, chiến dịch nhãn hàng). Đánh dấu chính xác "isDrama": true cho bài có yếu tố tin đồn/scandal/khẩu chiến/paparazzi và "isDrama": false cho bài tin thường/lịch trình/đời sống.`
+        : `- Mạch truyện hiện tại chưa có sự kiện công khai nổi bật: hãy tự động xây dựng bảng tin showbiz/giải trí sống động của thị trường ${regionMeta.shortLabel}: kết hợp hài hòa giữa bài tin thường/lịch comeback/streamer/thời trang/đời sống ("isDrama": false) và bài tin đồn/drama hậu trường/tranh cãi ("isDrama": true).`,
     hideDrama
       ? `- Đa dạng hóa loại tài khoản đăng bài ("authorType"): ưu tiên "artist", "celebrity", "npc", "user", "media", "fanpage", "brand".`
       : `- Đa dạng hóa loại tài khoản đăng bài ("authorType"): kết hợp giữa tài khoản cá nhân ("artist", "celebrity", "npc", "user") VÀ tài khoản hệ sinh thái ("gossip" page tin đồn/hóng biến, "media" báo giải trí, "paparazzi" săn ảnh, "fanpage", "brand" nhãn hàng/thương hiệu).`,

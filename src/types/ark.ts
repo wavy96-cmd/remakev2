@@ -585,6 +585,136 @@ export interface ShowbizMusicComment {
 
 export type ShowbizMusicReleaseType = 'single' | 'mv' | 'demo' | 'live' | 'ep';
 
+export type ShowbizRegionId =
+  | 'us_west_global'
+  | 'us_east_global'
+  | 'global_international'
+  | 'kpop_korea'
+  | 'vpop_vietnam'
+  | 'uk_europe'
+  | 'jpop_japan';
+
+export type ShowbizFameTierId =
+  | 'auto'
+  | 'unknown'
+  | 'rookie'
+  | 'rising'
+  | 'established'
+  | 'star'
+  | 'superstar';
+
+export interface CharacterStartingStats {
+  fameTier?: ShowbizFameTierId;
+  instaFollowers?: number;
+  youtubeSubscribers?: number;
+  spotifyMonthlyListeners?: number;
+}
+
+export type ShowbizLyricBarPresetId =
+  | 'intro_4'
+  | 'verse1_4'
+  | 'pre_chorus_4'
+  | 'hook_4'
+  | 'bridge_4'
+  | 'outro_4';
+
+export type ShowbizDistributionPlatform =
+  | 'youtube'
+  | 'spotify'
+  | 'billboard'
+  | 'insta';
+
+export type ShowbizSpotifyChartId =
+  | 'global_100'
+  | 'regional_100'
+  | 'viral_50'
+  | 'genre_100';
+
+export interface ShowbizSpotifyChartEntry {
+  id: string;
+  board: ShowbizSpotifyChartId;
+  rank: number;
+  prevRank: number;
+  peakRank: number;
+  daysOnChart: number;
+  title: string;
+  artist: string;
+  dailyStreams: number;
+  totalStreams: number;
+  monthlyListeners?: number;
+  genre?: string;
+  region?: ShowbizRegionId;
+  isStoryArtist?: boolean;
+  isMcTrack?: boolean;
+  releaseId?: string;
+  storyNote?: string;
+}
+
+export interface ShowbizSpotifyPlaylistTrack {
+  id: string;
+  title: string;
+  artist: string;
+  genre?: string;
+  source: 'catalog' | 'global_100' | 'viral_50' | 'regional_100';
+  sourceRank?: number;
+  dailyStreams?: number;
+  releaseId?: string;
+  coverAvatarData?: string;
+  addedAt: number;
+}
+
+export interface ShowbizSpotifyPlaylist {
+  id: string;
+  name: string;
+  description?: string;
+  tracks: ShowbizSpotifyPlaylistTrack[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ShowbizDistributionRecord {
+  id: string;
+  releaseId: string;
+  title: string;
+  artistName: string;
+  distributorName: string;
+  platforms: ShowbizDistributionPlatform[];
+  publishedAt: number;
+  status: 'live' | 'scheduled';
+  estimatedRoyaltyUsd: number;
+  region: ShowbizRegionId;
+  coverAvatarData?: string;
+  /** Số lượng ca khúc (đối với EP / Mini Album) */
+  trackCount?: number;
+}
+
+export type ShowbizYoutubeCreatorType =
+  | 'artist'
+  | 'label'
+  | 'streamer'
+  | 'vlogger'
+  | 'entertainment'
+  | 'podcast'
+  | 'npc';
+
+export interface ShowbizReleaseTrackItem {
+  id: string;
+  trackNumber: number;
+  title: string;
+  /** Nghệ sĩ góp giọng (nếu có) */
+  featuredArtist?: string;
+  /** Thể loại riêng cho track (kế thừa EP nếu để trống) */
+  genre?: string;
+  /** Concept / mô tả riêng của ca khúc (kế thừa concept EP nếu để trống) */
+  description?: string;
+  /** Toàn bộ lời bài hát (Full Lyrics) riêng của track */
+  lyrics?: string;
+  /** Preset 4 bar nghe thử riêng của track */
+  lyricBarPresetId?: ShowbizLyricBarPresetId;
+  /** Đoạn 4 bar trích xuất cụ thể cho track */
+  lyricBarFocusText?: string;
+}
+
 export interface ShowbizMusicRelease {
   id: string;
   title: string;
@@ -593,6 +723,23 @@ export interface ShowbizMusicRelease {
   artistName: string;
   artistHandle: string;
   description: string;
+  /** Danh sách nhiều ca khúc khi phát hành dạng EP / Mini Album */
+  tracks?: ShowbizReleaseTrackItem[];
+  /** Toàn bộ lời bài hát (Full Lyrics) để cộng đồng / NPC phân tích sát câu chữ */
+  lyrics?: string;
+  /** Preset 4 bar đang nghe / làm điểm nhấn bình luận */
+  lyricBarPresetId?: ShowbizLyricBarPresetId;
+  /** Đoạn 4 bar trích xuất cụ thể đang được spotlight */
+  lyricBarFocusText?: string;
+  /** Hãng đĩa / Nhà phân phối (VD: Independent, AWAL, DistroKid, Interscope...) */
+  distributorName?: string;
+  /** Các nền tảng đã phân phối đồng loạt */
+  distributedPlatforms?: ShowbizDistributionPlatform[];
+  /** Lượt stream Spotify thực tế theo đà lan tỏa */
+  spotifyStreams?: number;
+  spotifyDailyStreams?: number;
+  /** Doanh thu royalty ước tính đã đồng bộ */
+  royaltyEarnedUsd?: number;
   /** Ảnh bìa dạng avatar thu gọn lưu riêng trong danh sách nhạc của Main — không bị dọn khi dọn ảnh tạm màn Truyện */
   coverAvatarData?: string;
   /** Prompt tạo ảnh bìa do AI viết (nếu có) */
@@ -643,7 +790,14 @@ export interface ShowbizCreatorStats {
   instaDelta?: number;
   youtubeSubscribers: number;
   youtubeDelta?: number;
+  spotifyMonthlyListeners?: number;
+  spotifyTotalStreams?: number;
   fameTierLabel?: string;
+  /** Thứ hạng thật trong Top 100 YouTube (null nếu chưa đủ mốc sub vào Top 100) */
+  mainYoutubeRankInTop100?: number | null;
+  /** Mốc Sub tối thiểu của vị trí #100 trong khu vực hiện tại */
+  youtubeTop100CutoffSubs?: number;
+  activeRegion?: ShowbizRegionId;
   lastSyncedAt?: number;
 }
 
@@ -654,6 +808,8 @@ export interface ShowbizYoutubeChannelEntry {
   name: string;
   handle: string;
   category: string;
+  creatorType?: ShowbizYoutubeCreatorType;
+  region?: ShowbizRegionId;
   subscribers: number;
   subDelta?: number;
   instaFollowers?: number;
@@ -680,6 +836,8 @@ export interface ShowbizPhoneState {
   customDisplayName?: string;
   /** Tag / handle MXH tùy chỉnh dạng "@..." riêng trong Điện thoại Showbiz */
   customHandle?: string;
+  /** Khu vực / thị trường địa lý chủ đạo của Showbiz Phone (đồng bộ theo nhân vật/thế giới hoặc chỉnh tay) */
+  activeRegion?: ShowbizRegionId;
   /** Cấu hình ảnh nền iPhone tự đổi theo giờ/bối cảnh truyện hoặc ảnh tùy chọn */
   wallpaper?: ShowbizWallpaperConfig;
   /** Dữ liệu BXH Âm nhạc, Thị trường Chứng khoán/Coin và Ngân hàng & Kinh doanh riêng của từng save */
@@ -692,11 +850,23 @@ export interface ShowbizPhoneState {
   /** Báo & Tin tức Showbiz tự tổng hợp từ diễn biến truyện chính và MXH */
   newsArticles?: ShowbizNewsArticle[];
   lastNewsUpdatedAt?: number;
-  /** Chỉ số Follow Insta & Sub YouTube của tài khoản người cầm máy / Main, lưu bền vững theo từng save */
+  /** Chỉ số Follow Insta & Sub YouTube & Spotify Monthly Listeners của Main, lưu bền vững theo từng save */
   creatorStats?: ShowbizCreatorStats;
-  /** BXH Sub YouTube 20 kênh leo tháp (phân tầng sub từ tân binh tới top đầu), lưu bền vững theo save */
+  /** BXH Sub YouTube 1–100 bám đúng khu vực/môi trường (nghệ sĩ, nhãn đĩa, vlogger, streamer...), không ưu tiên slot cho Main */
   youtubeSubLeaderboard?: ShowbizYoutubeChannelEntry[];
   lastYoutubeBoardUpdatedAt?: number;
+  /** Dữ liệu ứng dụng Spotify với các BXH 1–100 thực tế (Global, Regional, Viral, Genre) */
+  spotifyCharts?: Record<ShowbizSpotifyChartId, ShowbizSpotifyChartEntry[]>;
+  lastSpotifyUpdatedAt?: number;
+  /** Danh sách Playlist cá nhân trên Spotify (tạo tay, thêm nhạc Catalog Main & kéo thả từ Global/Viral) */
+  spotifyPlaylists?: ShowbizSpotifyPlaylist[];
+  /** Lịch sử phân phối nhạc đa nền tảng từ ứng dụng Phân phối nhạc */
+  distributionHistory?: ShowbizDistributionRecord[];
+  /** Ghi đè chỉ số thủ công (từ Trợ lý sửa lỗi) nếu người chơi muốn tự cân chỉnh */
+  manualStatsOverride?: CharacterStartingStats;
+  /** Dấu thời gian & tóm tắt lần sửa lỗi / làm sạch dữ liệu Showbiz gần nhất */
+  lastMaintenanceRepairAt?: number;
+  lastMaintenanceSummary?: string;
   /** Dấu mốc trạng thái đã bấm "Đồng bộ 1 lượt" cho save hiện tại */
   oneTapSyncCompletedAt?: number;
   oneTapSyncSaveFingerprint?: string;
@@ -928,6 +1098,8 @@ export interface PlayerInfo {
   personalRules?: string;
   avatarData?: string;
   assets?: CharacterPersonalAssets;
+  region?: ShowbizRegionId;
+  startingStats?: CharacterStartingStats;
   absentAtStart?: boolean;
 }
 
@@ -944,6 +1116,8 @@ export interface CharacterPresetFileV1 {
     personalRules?: string;
     absentAtStart?: boolean;
     avatarData?: string;
+    region?: ShowbizRegionId;
+    startingStats?: CharacterStartingStats;
     assets: CharacterPersonalAssets;
   };
   startingNpcs?: WorldSetupNpcDraft[];
@@ -951,6 +1125,7 @@ export interface CharacterPresetFileV1 {
     worldName?: string;
     genre?: WorldGenreId;
     genreLabel?: string;
+    region?: ShowbizRegionId;
   };
 }
 
@@ -958,6 +1133,7 @@ export interface WorldInfo {
   name: string;
   genre?: WorldGenreId;
   genreLabel?: string;
+  region?: ShowbizRegionId;
   setting?: string;
   rules?: string;
   atmosphere?: string;
@@ -981,6 +1157,7 @@ export interface WorldSetupPayload {
   worldName: string;
   genre: WorldGenreId;
   genreLabel: string;
+  region?: ShowbizRegionId;
   setting: string;
   rules: string;
   atmosphere: string;
@@ -1002,6 +1179,8 @@ export interface WorldSetupPayload {
     description: string;
     personalRules?: string;
     avatarData?: string;
+    region?: ShowbizRegionId;
+    startingStats?: CharacterStartingStats;
     assets?: CharacterPersonalAssets;
     absentAtStart: boolean;
   };

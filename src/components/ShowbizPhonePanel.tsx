@@ -19,6 +19,7 @@ import {
   Filter,
   Flame,
   Globe,
+  Headphones,
   Heart,
   Home,
   Image,
@@ -34,6 +35,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Search,
   Send,
@@ -49,6 +51,7 @@ import {
   UserPlus,
   Users,
   Wifi,
+  Wrench,
   X,
   Zap,
   ZoomIn,
@@ -57,7 +60,10 @@ import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { useViewportLazyLoad } from '../hooks/useViewportLazyLoad';
 import { ShowbizBankBusinessApp } from './ShowbizBankBusinessApp';
 import { ShowbizChartsMarketApp } from './ShowbizChartsMarketApp';
+import { ShowbizDistributorApp } from './ShowbizDistributorApp';
+import { ShowbizFixAssistantModal } from './ShowbizFixAssistantModal';
 import { ShowbizNewsApp } from './ShowbizNewsApp';
+import { ShowbizSpotifyApp } from './ShowbizSpotifyApp';
 import { ShowbizVideoMusicApp } from './ShowbizVideoMusicApp';
 import { VirtualList } from './VirtualList';
 import type {
@@ -89,6 +95,7 @@ import {
   ensureShowbizEconomyState,
   formatSignedPct,
   formatUsd,
+  refreshShowbizChartsAndMarket,
   resolveShowbizWallpaper,
   syncCharacterAssetsIntoEconomy,
 } from '../utils/showbizEconomy';
@@ -96,6 +103,13 @@ import {
   formatCompactMediaCount,
   syncYoutubeSubLeaderboard,
 } from '../utils/showbizMediaEngine';
+import {
+  buildRegionSpotifyCharts,
+  getShowbizRegionMeta,
+  isForeignCreatorForRegion,
+  resolveShowbizRegion,
+  runShowbizDiagnostics,
+} from '../utils/showbizRegionEngine';
 import {
   SHOWBIZ_MC_IDENTITY_PRESETS,
   applyShowbizIncomingBatchToPhone,
@@ -144,6 +158,8 @@ type PhoneTab =
   | 'groups'
   | 'social'
   | 'video_music'
+  | 'spotify'
+  | 'distributor'
   | 'news'
   | 'charts_market'
   | 'bank_biz';
@@ -1535,7 +1551,36 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const phone = state.showbizPhone || createDefaultShowbizPhoneState();
+  const defaultPhoneRef = useRef<ShowbizPhoneState | null>(null);
+  const rawPhone = state.showbizPhone;
+  const phone = useMemo<ShowbizPhoneState>(() => {
+    if (!rawPhone) {
+      if (!defaultPhoneRef.current) {
+        defaultPhoneRef.current = createDefaultShowbizPhoneState();
+      }
+      return defaultPhoneRef.current;
+    }
+    if (
+      Array.isArray(rawPhone.contacts) &&
+      Array.isArray(rawPhone.posts) &&
+      Array.isArray(rawPhone.groups) &&
+      rawPhone.dmThreads &&
+      typeof rawPhone.dmThreads === 'object'
+    ) {
+      return rawPhone;
+    }
+    return {
+      ...createDefaultShowbizPhoneState(),
+      ...rawPhone,
+      contacts: Array.isArray(rawPhone.contacts) ? rawPhone.contacts : [],
+      posts: Array.isArray(rawPhone.posts) ? rawPhone.posts : [],
+      groups: Array.isArray(rawPhone.groups) ? rawPhone.groups : [],
+      dmThreads:
+        rawPhone.dmThreads && typeof rawPhone.dmThreads === 'object'
+          ? rawPhone.dmThreads
+          : {},
+    };
+  }, [rawPhone]);
   const autoSaveMemoryEnabled = phone.autoSaveNpcMemory !== false;
   const hideDrama = Boolean(phone.hideDrama);
   const mcProfile = useMemo(
@@ -1589,8 +1634,23 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     [cleanPosts, hideDrama],
   );
   const hiddenDramaCount = Math.max(0, cleanPosts.length - visiblePosts.length);
+  const activeRegion = useMemo(
+    () => resolveShowbizRegion(stateRef.current, phone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      phone.activeRegion,
+      state.player,
+      state.world,
+      state.activeStoryCompanionId,
+      state.activeCompanionId,
+    ],
+  );
+  const activeRegionMeta = useMemo(
+    () => getShowbizRegionMeta(activeRegion),
+    [activeRegion],
+  );
   const creatorAudienceSnapshot = useMemo(
-    () => syncYoutubeSubLeaderboard(state, phone),
+    () => syncYoutubeSubLeaderboard(stateRef.current, phone),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       phone.creatorStats,
@@ -1598,7 +1658,11 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       phone.musicReleases,
       phone.posts,
       phone.contacts,
+      phone.activeRegion,
       state.player?.name,
+      state.player?.region,
+      state.player?.startingStats,
+      state.world?.region,
       state.turns?.length,
       state.memory?.entries?.length,
       phone.customDisplayName,
@@ -1606,7 +1670,25 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     ],
   );
   const creatorStats = creatorAudienceSnapshot.creatorStats;
-  const mainYoutubeSubRank = creatorAudienceSnapshot.mainRankInTop20;
+  const mainYoutubeSubRank = creatorAudienceSnapshot.mainRankInTop100;
+  const diagnosticIssueCount = useMemo(
+    () =>
+      runShowbizDiagnostics(stateRef.current, phone).filter(
+        (item) => item.severity !== 'ok',
+      ).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      activeRegion,
+      phone.contacts,
+      phone.posts,
+      phone.youtubeSubLeaderboard,
+      phone.spotifyCharts,
+      phone.economy,
+      phone.newsArticles,
+      phone.creatorStats,
+      phone.musicReleases,
+    ],
+  );
   const runtime = useMemo(
     () => resolveShowbizPhoneRuntimeSummary(state.config),
     [state.config],
@@ -1614,6 +1696,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
 
   const [activeTab, setActiveTab] = useState<PhoneTab>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [fixAssistantOpen, setFixAssistantOpen] = useState(false);
   const [wallpaperPanelOpen, setWallpaperPanelOpen] = useState(false);
   const [wallpaperUploading, setWallpaperUploading] = useState(false);
 
@@ -1976,12 +2059,24 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
   // và khởi tạo BXH 20 Sub YouTube / Follow Insta trong idle callback để không khựng khi mở iPhone trên mobile
   const reputationSyncSigRef = useRef<string>('');
   useEffect(() => {
-    // Nếu save hiện tại đã chạy "Đồng bộ 1 lượt" với đúng dấu vân tay hiện tại, bỏ qua quét nền dư thừa để vào nhanh
+    const hasForeignInYt = (phone.youtubeSubLeaderboard || []).some(
+      (ch) =>
+        !ch.isMain &&
+        (isForeignCreatorForRegion(`${ch.name} ${ch.handle} ${ch.category || ''}`, activeRegion) ||
+          (ch.region && ch.region !== activeRegion)),
+    );
+    const hasForeignInTrending = (phone.trendingVideos || []).some((v) =>
+      isForeignCreatorForRegion(`${v.channelName} ${v.title}`, activeRegion),
+    );
+    // Nếu save hiện tại đã chạy "Đồng bộ 1 lượt" với đúng dấu vân tay hiện tại & không còn kênh ngoại lai, bỏ qua quét nền dư thừa để vào nhanh
     if (
       isOneTapSyncedForCurrentSave &&
+      !hasForeignInYt &&
+      !hasForeignInTrending &&
       phone.creatorStats &&
       phone.youtubeSubLeaderboard &&
-      phone.youtubeSubLeaderboard.length >= 20
+      phone.youtubeSubLeaderboard.length >= 100 &&
+      phone.spotifyCharts?.global_100?.length
     ) {
       return;
     }
@@ -1998,7 +2093,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       .slice(0, 24)
       .map((p) => `${p.id}:${p.verified ? 1 : 0}:${p.authorFollowers || 0}`)
       .join('|');
-    const eventSig = `${state.turns?.length || 0}:${state.memory?.entries?.length || 0}:${phone.youtubeSubLeaderboard?.length || 0}:${phone.creatorStats ? 1 : 0}`;
+    const eventSig = `${state.turns?.length || 0}:${state.memory?.entries?.length || 0}:${phone.youtubeSubLeaderboard?.length || 0}:${phone.creatorStats ? 1 : 0}:${activeRegion}:${phone.spotifyCharts?.global_100?.length || 0}:${hasForeignInYt ? 1 : 0}:${hasForeignInTrending ? 1 : 0}`;
     const fullSig = `${portraitSig}#${contactSig}#${postSig}#${eventSig}`;
     if (reputationSyncSigRef.current === fullSig) return;
     reputationSyncSigRef.current = fullSig;
@@ -2008,11 +2103,25 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       if (cancelled) return;
       const curState = stateRef.current;
       const curPhone = curState.showbizPhone || phone;
+      const resolvedReg = resolveShowbizRegion(curState, curPhone);
       const result = reconcileShowbizPhoneReputation(curState, curPhone);
+      const curHasForeignYt = (curPhone.youtubeSubLeaderboard || []).some(
+        (ch) =>
+          !ch.isMain &&
+          (isForeignCreatorForRegion(`${ch.name} ${ch.handle} ${ch.category || ''}`, resolvedReg) ||
+            (ch.region && ch.region !== resolvedReg)),
+      );
+      const curHasForeignTrending = (curPhone.trendingVideos || []).some((v) =>
+        isForeignCreatorForRegion(`${v.channelName} ${v.title}`, resolvedReg),
+      );
       const needsAudienceInit =
         !curPhone.creatorStats ||
         !curPhone.youtubeSubLeaderboard ||
-        curPhone.youtubeSubLeaderboard.length < 20;
+        curPhone.youtubeSubLeaderboard.length < 100 ||
+        !curPhone.spotifyCharts?.global_100?.length ||
+        curPhone.activeRegion !== resolvedReg ||
+        curHasForeignYt ||
+        curHasForeignTrending;
       if (!result.changed && !needsAudienceInit) return;
       onUpdatePhone((prev) => {
         const reconciled = reconcileShowbizPhoneReputation(
@@ -2020,16 +2129,50 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           prev,
         );
         let nextPhone = reconciled.changed ? reconciled.nextPhone : prev;
+        const reg = resolveShowbizRegion(stateRef.current, nextPhone);
+        const prevHasForeignYt = (nextPhone.youtubeSubLeaderboard || []).some(
+          (ch) =>
+            !ch.isMain &&
+            (isForeignCreatorForRegion(`${ch.name} ${ch.handle} ${ch.category || ''}`, reg) ||
+              (ch.region && ch.region !== reg)),
+        );
+        const prevHasForeignTrending = (nextPhone.trendingVideos || []).some(
+          (v) => isForeignCreatorForRegion(`${v.channelName} ${v.title}`, reg),
+        );
         if (
           !nextPhone.creatorStats ||
           !nextPhone.youtubeSubLeaderboard ||
-          nextPhone.youtubeSubLeaderboard.length < 20
+          nextPhone.youtubeSubLeaderboard.length < 100 ||
+          !nextPhone.spotifyCharts?.global_100?.length ||
+          nextPhone.activeRegion !== reg ||
+          prevHasForeignYt ||
+          prevHasForeignTrending
         ) {
-          const synced = syncYoutubeSubLeaderboard(stateRef.current, nextPhone);
+          const synced = syncYoutubeSubLeaderboard(
+            stateRef.current,
+            {
+              ...nextPhone,
+              activeRegion: reg,
+            },
+            { forceRebuildRegion: prevHasForeignYt || nextPhone.activeRegion !== reg },
+          );
+          const spCharts = buildRegionSpotifyCharts(stateRef.current, {
+            ...nextPhone,
+            activeRegion: reg,
+            creatorStats: synced.creatorStats,
+          });
+          const cleanedTrending = prevHasForeignTrending
+            ? (nextPhone.trendingVideos || []).filter(
+                (v) => !isForeignCreatorForRegion(`${v.channelName} ${v.title}`, reg),
+              )
+            : nextPhone.trendingVideos;
           nextPhone = {
             ...nextPhone,
+            activeRegion: reg,
             creatorStats: synced.creatorStats,
             youtubeSubLeaderboard: synced.leaderboard,
+            spotifyCharts: spCharts,
+            ...(cleanedTrending ? { trendingVideos: cleanedTrending } : {}),
           };
         }
         return nextPhone;
@@ -2058,6 +2201,10 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
     phone.posts,
     phone.creatorStats,
     phone.youtubeSubLeaderboard,
+    phone.spotifyCharts?.global_100?.length,
+    phone.trendingVideos?.length,
+    activeRegion,
+    isOneTapSyncedForCurrentSave,
     state.turns?.length,
     state.memory?.entries?.length,
     onUpdatePhone,
@@ -2851,20 +2998,47 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         };
       }
 
-      // Bước 3: Đồng bộ tích xanh, Follow Insta, Sub YouTube & BXH 20 kênh leo tháp
+      // Bước 3: Đồng bộ khu vực/môi trường, lọc ngoại lai & tái cấu trúc BXH 1–100 + Spotify
       await yieldFrame();
+      const resolvedReg = resolveShowbizRegion(curState, workingPhone);
+      const cleanedTrending = Array.isArray(workingPhone.trendingVideos)
+        ? workingPhone.trendingVideos.filter(
+            (v) => !isForeignCreatorForRegion(`${v.channelName} ${v.title}`, resolvedReg),
+          )
+        : undefined;
+      workingPhone = {
+        ...workingPhone,
+        activeRegion: resolvedReg,
+        ...(cleanedTrending ? { trendingVideos: cleanedTrending } : {}),
+      };
       const reconciled = reconcileShowbizPhoneReputation(curState, workingPhone);
       workingPhone = reconciled.nextPhone;
-      const ytSynced = syncYoutubeSubLeaderboard(curState, workingPhone);
+      const ytSynced = syncYoutubeSubLeaderboard(curState, workingPhone, {
+        forceRebuildRegion: true,
+      });
+      const spCharts = buildRegionSpotifyCharts(curState, {
+        ...workingPhone,
+        creatorStats: ytSynced.creatorStats,
+      });
+      const refreshedEconomy = refreshShowbizChartsAndMarket(
+        curState,
+        {
+          ...workingPhone,
+          creatorStats: ytSynced.creatorStats,
+          spotifyCharts: spCharts,
+        },
+        'charts',
+      );
       const now = Date.now();
 
       const totalJunkCleaned =
         contactSync.removedJunkCount +
         cleanedContacts.removedCount +
         cleanedPosts.removedPostsCount +
-        cleanedPosts.removedCommentsCount;
-      const reCount = syncedEconomy.realEstate?.length || 0;
-      const carCount = syncedEconomy.garage?.length || 0;
+        cleanedPosts.removedCommentsCount +
+        ytSynced.removedForeignCount;
+      const reCount = refreshedEconomy.realEstate?.length || 0;
+      const carCount = refreshedEconomy.garage?.length || 0;
 
       const finalFingerprint = [
         curState.activeSlotId || 'active',
@@ -2880,12 +3054,17 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         workingPhone.posts.length,
       ].join('|');
 
-      const summary = `${workingPhone.contacts.length} liên hệ · ${reCount} BĐS · ${carCount} xe · Insta ${formatCompactMediaCount(ytSynced.creatorStats.instaFollowers)} · YT ${formatCompactMediaCount(ytSynced.creatorStats.youtubeSubscribers)}`;
+      const regMeta = getShowbizRegionMeta(resolvedReg);
+      const summary = `${regMeta.shortLabel} · ${workingPhone.contacts.length} liên hệ · ${reCount} BĐS · ${carCount} xe · Insta ${formatCompactMediaCount(ytSynced.creatorStats.instaFollowers)} · YT ${formatCompactMediaCount(ytSynced.creatorStats.youtubeSubscribers)}`;
 
       const finalPhone: ShowbizPhoneState = {
         ...workingPhone,
+        activeRegion: resolvedReg,
+        economy: refreshedEconomy,
         creatorStats: ytSynced.creatorStats,
         youtubeSubLeaderboard: ytSynced.leaderboard,
+        spotifyCharts: spCharts,
+        lastSpotifyUpdatedAt: now,
         lastYoutubeBoardUpdatedAt: now,
         lastSyncedAt: now,
         oneTapSyncCompletedAt: now,
@@ -2895,8 +3074,10 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
 
       onUpdatePhone((prev) => ({
         ...finalPhone,
-        // Bảo toàn 100% kho nhạc đã upload + ảnh bìa avatar nhỏ riêng & tin tức mới nhất
+        // Bảo toàn 100% kho nhạc đã upload + ảnh bìa avatar nhỏ riêng, lịch sử phân phối & tin tức mới nhất
         musicReleases: prev.musicReleases ?? finalPhone.musicReleases,
+        distributionHistory:
+          prev.distributionHistory ?? finalPhone.distributionHistory,
         newsArticles: prev.newsArticles ?? finalPhone.newsArticles,
         wallpaper: prev.wallpaper ?? finalPhone.wallpaper,
       }));
@@ -2906,7 +3087,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
       }
 
       notify(
-        `Đồng bộ 1 lượt xong: ${summary}${totalJunkCleaned > 0 ? ` · Đã lọc ${totalJunkCleaned} mục rác` : ''}.`,
+        `Đồng bộ 1 lượt xong: ${summary}${totalJunkCleaned > 0 ? ` · Đã lọc ${totalJunkCleaned} mục rác/ngoại lai` : ''}.`,
         'info',
       );
     } catch {
@@ -4647,19 +4828,31 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                       ? `Đang ẩn tên thật trên MXH · Thẻ Main truyện: ${mcProfile.realName} · Đời thường & Showbiz hiện đại`
                       : `${mcProfile.sourceLabel}${mcProfile.role ? ` · ${mcProfile.role}` : ''} · Đời thường & Showbiz hiện đại`}
                 </p>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-semibold tabular-nums">
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-semibold tabular-nums">
+                  <span className="text-sky-300">
+                    {activeRegionMeta.shortLabel}
+                  </span>
+                  <span className="text-slate-600">·</span>
                   <span className="text-fuchsia-300">
-                    Follow Insta: {formatCompactMediaCount(creatorStats.instaFollowers)}
+                    Insta: {formatCompactMediaCount(creatorStats.instaFollowers)}
                   </span>
                   <span className="text-slate-600">·</span>
                   <span className="text-rose-300">
-                    Sub YouTube: {formatCompactMediaCount(creatorStats.youtubeSubscribers)}
+                    YT: {formatCompactMediaCount(creatorStats.youtubeSubscribers)}
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-emerald-300">
+                    Spotify:{' '}
+                    {formatCompactMediaCount(
+                      creatorStats.spotifyMonthlyListeners || 0,
+                    )}
+                    /th
                   </span>
                   <span className="text-slate-600">·</span>
                   <span className="text-amber-300">
                     {mainYoutubeSubRank
-                      ? `BXH Sub: #${mainYoutubeSubRank}/20`
-                      : 'BXH Sub: Ngoài Top 20'}
+                      ? `BXH YT: #${mainYoutubeSubRank}/100`
+                      : `BXH YT: ${creatorAudienceSnapshot.mainMilestone.badgeLabel}`}
                   </span>
                 </div>
               </div>
@@ -4870,7 +5063,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
               title={
                 phone.oneTapSyncSummary
                   ? `Đã đồng bộ: ${phone.oneTapSyncSummary} — Bấm để đồng bộ lại toàn bộ`
-                  : 'Đồng bộ 1 lượt toàn bộ hồ sơ NV, BĐS & Garage, Follow Insta / Sub YouTube / BXH 20 kênh, danh bạ & feed sạch'
+                  : 'Đồng bộ 1 lượt toàn bộ khu vực/môi trường, hồ sơ NV, BĐS & Garage, Follow Insta / Sub YouTube / Spotify / BXH 1–100, danh bạ & feed sạch'
               }
               className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-bold ring-1 ring-inset transition-colors whitespace-nowrap active:scale-[0.98] disabled:opacity-60 ${
                 isOneTapSyncedForCurrentSave
@@ -4956,6 +5149,24 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             >
               <Image className="h-3.5 w-3.5 shrink-0 text-fuchsia-300" />
               <span>Ảnh nền</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFixAssistantOpen(true)}
+              title="Trợ lý sửa lỗi trong game: kiểm tra và sửa đồng bộ khu vực, BXH 1–100, Spotify, tài sản & tin tức mà không đụng cốt truyện"
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                diagnosticIssueCount > 0
+                  ? 'bg-amber-500/18 text-amber-100 ring-amber-400/38 hover:bg-amber-500/26'
+                  : 'bg-emerald-500/12 text-emerald-200 ring-emerald-400/25 hover:bg-emerald-500/20'
+              }`}
+            >
+              <Wrench className="h-3.5 w-3.5 shrink-0" />
+              <span>Trợ lý sửa lỗi</span>
+              {diagnosticIssueCount > 0 && (
+                <span className="inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-[9.5px] font-bold text-slate-950 tabular-nums">
+                  {diagnosticIssueCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -5401,8 +5612,8 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             label: 'Video & Nhạc',
             sublabel:
               musicReleasesCount > 0
-                ? `${musicReleasesCount} nhạc · ${trendingVideosCount || 'Top'} trend`
-                : 'Top Trending · Upload',
+                ? `${musicReleasesCount} nhạc · BXH YT 100`
+                : 'Trending · BXH 1–100',
             icon: Play,
             gradient:
               'linear-gradient(145deg, #ef4444 0%, #dc2626 54%, #991b1b 100%)',
@@ -5415,12 +5626,38 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             badgeTone: 'rose',
           },
           {
+            id: 'spotify',
+            label: 'Spotify',
+            sublabel: `${formatCompactMediaCount(creatorStats.spotifyMonthlyListeners || 0)}/th · Top 100`,
+            icon: Headphones,
+            gradient:
+              'linear-gradient(145deg, #1ed760 0%, #1db954 54%, #0f7640 100%)',
+            badge: musicReleasesCount > 0 ? musicReleasesCount : undefined,
+            badgeTone: 'emerald',
+          },
+          {
+            id: 'distributor',
+            label: 'Phân phối nhạc',
+            sublabel:
+              (phone.distributionHistory || []).length > 0
+                ? `${(phone.distributionHistory || []).length} đợt phát hành`
+                : 'Đa nền tảng · Lyric',
+            icon: Rocket,
+            gradient:
+              'linear-gradient(145deg, #8b5cf6 0%, #6366f1 52%, #0ea5e9 100%)',
+            badge:
+              (phone.distributionHistory || []).length > 0
+                ? (phone.distributionHistory || []).length
+                : undefined,
+            badgeTone: 'sky',
+          },
+          {
             id: 'news',
             label: 'Tin tức Showbiz',
             sublabel:
               newsArticlesCount > 0
-                ? `${newsArticlesCount} tin nóng`
-                : 'Drama · Phỏng vấn',
+                ? `${newsArticlesCount} tin · ${activeRegionMeta.shortLabel}`
+                : `${activeRegionMeta.shortLabel} · Báo chí`,
             icon: Newspaper,
             gradient:
               'linear-gradient(145deg, #f97316 0%, #e11d48 54%, #9f1239 100%)',
@@ -5430,7 +5667,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
           {
             id: 'charts_market',
             label: 'BXH & Thị trường',
-            sublabel: 'Nhạc · Cổ phiếu · Coin',
+            sublabel: 'Top 100 · Cổ phiếu · Coin',
             icon: BarChart3,
             gradient:
               'linear-gradient(145deg, #f59e0b 0%, #ea580c 52%, #db2777 100%)',
@@ -5493,12 +5730,12 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                   <div className="mt-1 truncate text-xs font-bold text-white">
                     {featuredChart
                       ? `#${featuredChart.rank} ${featuredChart.title}`
-                      : 'Billboard & Melon Top 100'}
+                      : `Billboard & ${activeRegionMeta.regionalChartTitle}`}
                   </div>
                   <div className="mt-0.5 truncate text-[11px] text-slate-300">
                     {featuredChart
-                      ? `${featuredChart.artist} · ${featuredChart.board === 'billboard' ? 'Billboard' : 'Melon'}`
-                      : 'Cập nhật theo truyện'}
+                      ? `${featuredChart.artist} · ${featuredChart.board === 'billboard' ? 'Billboard 100' : activeRegionMeta.regionalChartTitle}`
+                      : `BXH 1–100 · ${activeRegionMeta.shortLabel}`}
                   </div>
                 </div>
                 {storyStock && (
@@ -5644,6 +5881,18 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
                     id: 'video_music',
                     label: 'Video & Nhạc',
                     icon: Play,
+                    unread: 0,
+                  },
+                  {
+                    id: 'spotify',
+                    label: 'Spotify',
+                    icon: Headphones,
+                    unread: 0,
+                  },
+                  {
+                    id: 'distributor',
+                    label: 'Phân phối',
+                    icon: Rocket,
                     unread: 0,
                   },
                   {
@@ -6830,6 +7079,30 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         />
       )}
 
+      {/* TAB 4B: SPOTIFY (REAL-WORLD TOP 100 GLOBAL / REGIONAL / VIRAL 50 / GENRE + CATALOG) */}
+      {activeTab === 'spotify' && (
+        <ShowbizSpotifyApp
+          state={state}
+          phone={phone}
+          onUpdatePhone={onUpdatePhone}
+          onBridgeToStory={onBridgeToStory}
+          onOpenDistributor={() => setActiveTab('distributor')}
+          onShowBanner={onShowBanner}
+        />
+      )}
+
+      {/* TAB 4C: MULTI-PLATFORM MUSIC DISTRIBUTOR ("PHÂN PHỐI NHẠC") */}
+      {activeTab === 'distributor' && (
+        <ShowbizDistributorApp
+          state={state}
+          phone={phone}
+          onUpdatePhone={onUpdatePhone}
+          onBridgeToStory={onBridgeToStory}
+          onOpenSpotify={() => setActiveTab('spotify')}
+          onShowBanner={onShowBanner}
+        />
+      )}
+
       {/* TAB 5: SHOWBIZ NEWS (DRAMA & ARTIST INTERVIEWS) */}
       {activeTab === 'news' && (
         <ShowbizNewsApp
@@ -6841,7 +7114,7 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
         />
       )}
 
-      {/* TAB 6: CHARTS & MARKET (BILLBOARD / MELON / STOCKS / CRYPTO) */}
+      {/* TAB 6: CHARTS & MARKET (BILLBOARD / REGIONAL TOP 100 / STOCKS / CRYPTO) */}
       {activeTab === 'charts_market' && (
         <ShowbizChartsMarketApp
           state={state}
@@ -6867,27 +7140,64 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             </div>
           </div>
 
-          {/* Slim Interactive iOS Home Indicator Bar (pinned at bottom of screen; tap to return Home) */}
-          <div className="flex shrink-0 items-center justify-center border-t border-white/[0.05] bg-[#060911] pb-2 pt-1.5">
-            {activeTab !== 'home' ? (
+          {/* Slim Interactive iOS Bottom Toolbar (Home Indicator + Sửa lỗi Showbiz button) */}
+          <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-white/[0.05] bg-[#060911] px-2.5 pb-2 pt-1.5 sm:gap-2 sm:px-3">
+            <div className="flex min-w-0 flex-1 items-center">
+              {activeTab !== 'home' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('home')}
+                  aria-label="Quay về Màn hình chính iPhone"
+                  title="Quay về Màn hình chính"
+                  className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-full bg-white/[0.06] px-2.5 text-[10.5px] font-semibold text-slate-300 ring-1 ring-inset ring-white/[0.09] transition-colors hover:bg-white/[0.12] hover:text-sky-200 whitespace-nowrap"
+                >
+                  <Home className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Màn chính</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center justify-center">
+              {activeTab !== 'home' ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('home')}
+                  aria-label="Quay về Màn hình chính iPhone"
+                  title="Quay về Màn hình chính"
+                  className="group flex min-h-[26px] items-center justify-center rounded-full px-2 py-1 transition-colors hover:bg-white/[0.06]"
+                >
+                  <span className="ios-home-indicator h-[4px] w-[52px] rounded-full transition-colors group-hover:bg-sky-200/80 sm:w-[104px]" />
+                </button>
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="flex min-h-[20px] items-center justify-center"
+                >
+                  <span className="ios-home-indicator h-[4px] w-[60px] rounded-full sm:w-[112px]" />
+                </div>
+              )}
+            </div>
+
+            <div className="flex min-w-0 flex-1 items-center justify-end">
               <button
                 type="button"
-                onClick={() => setActiveTab('home')}
-                aria-label="Quay về Màn hình chính iPhone"
-                title="Quay về Màn hình chính"
-                className="group flex min-h-[28px] items-center justify-center gap-2 rounded-full px-5 py-1 transition-colors hover:bg-white/[0.06]"
+                onClick={() => setFixAssistantOpen(true)}
+                title="Mở Trợ lý sửa lỗi & chat làm sạch dữ liệu Showbiz Phone (không gián đoạn mạch truyện)"
+                className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 text-[10.5px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap sm:gap-1.5 ${
+                  diagnosticIssueCount > 0
+                    ? 'bg-amber-500/22 text-amber-100 ring-amber-400/45 hover:bg-amber-500/32'
+                    : 'bg-white/[0.06] text-slate-200 ring-white/[0.1] hover:bg-white/[0.12] hover:text-white'
+                }`}
               >
-                <Home className="h-3 w-3 text-slate-400 transition-colors group-hover:text-sky-300" />
-                <span className="ios-home-indicator h-[4px] w-[100px] rounded-full transition-colors group-hover:bg-sky-200/80 sm:w-[124px]" />
+                <Wrench className="h-3 w-3 shrink-0 text-amber-300" />
+                <span>Sửa lỗi Showbiz</span>
+                {diagnosticIssueCount > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-amber-400 px-1 text-[9.5px] font-extrabold text-slate-950 tabular-nums">
+                    {diagnosticIssueCount}
+                  </span>
+                )}
               </button>
-            ) : (
-              <div
-                aria-hidden="true"
-                className="flex min-h-[20px] items-center justify-center"
-              >
-                <span className="ios-home-indicator h-[4px] w-[112px] rounded-full sm:w-[134px]" />
-              </div>
-            )}
+            </div>
           </div>
         </div>
       </div>
@@ -6913,6 +7223,18 @@ export const ShowbizPhonePanel: React.FC<ShowbizPhonePanelProps> = React.memo(({
             onClick={(e) => e.stopPropagation()}
           />
         </div>
+      )}
+
+      {/* Out-of-band In-Game Diagnostics & Auto-Fix Assistant (mounted lazily only when open) */}
+      {fixAssistantOpen && (
+        <ShowbizFixAssistantModal
+          open={fixAssistantOpen}
+          onClose={() => setFixAssistantOpen(false)}
+          state={state}
+          phone={phone}
+          onUpdatePhone={onUpdatePhone}
+          onShowBanner={onShowBanner}
+        />
       )}
     </div>
   );

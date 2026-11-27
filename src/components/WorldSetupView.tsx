@@ -27,7 +27,9 @@ import {
 import type {
   ArkState,
   CharacterPersonalAssets,
+  CharacterStartingStats,
   DramaLevel,
+  ShowbizRegionId,
   ViewName,
   WorldGenreId,
   WorldLaunchMode,
@@ -64,6 +66,7 @@ import {
 } from '../utils/cultivation';
 import { CharacterNameBadge } from './CharacterNameBadge';
 import { CharacterPersonalAssetsEditor } from './CharacterPersonalAssetsEditor';
+import { CharacterRegionAndStatsEditor } from './CharacterRegionAndStatsEditor';
 import { ResolvedAvatarImage } from './ResolvedAvatarImage';
 
 type AccordionKey = 'clock' | 'rules' | 'mc' | 'npcs' | 'opening';
@@ -149,6 +152,12 @@ export function WorldSetupView({
   const [mcAvatarData, setMcAvatarData] = useState(
     state.player?.avatarData || '',
   );
+  const [mcRegion, setMcRegion] = useState<ShowbizRegionId | undefined>(
+    state.player?.region || state.world?.region,
+  );
+  const [mcStartingStats, setMcStartingStats] = useState<
+    CharacterStartingStats | undefined
+  >(state.player?.startingStats);
   const [mcAssets, setMcAssets] = useState<CharacterPersonalAssets>(() =>
     normalizePersonalAssets(state.player?.assets),
   );
@@ -477,6 +486,8 @@ export function WorldSetupView({
     setMcDescription('');
     setMcPersonalRules('');
     setMcAvatarData('');
+    setMcRegion(undefined);
+    setMcStartingStats(undefined);
     setMcAssets(createEmptyPersonalAssets(0));
     setCharPresetNotice(null);
     setNpcs([]);
@@ -506,6 +517,8 @@ export function WorldSetupView({
         personalRules: mcPersonalRules,
         absentAtStart: mcAbsentAtStart,
         avatarData: mcAvatarData,
+        region: mcRegion,
+        startingStats: mcStartingStats,
         assets: mcAssets,
         startingNpcs: npcs,
         worldName,
@@ -557,6 +570,8 @@ export function WorldSetupView({
       setMcDescription(character.description || '');
       setMcPersonalRules(character.personalRules || '');
       setMcAvatarData(safeAvatar || '');
+      setMcRegion(character.region || parsed.preset.meta?.region);
+      setMcStartingStats(character.startingStats);
       setMcAssets(normalizePersonalAssets(character.assets));
       if (Array.isArray(startingNpcs) && startingNpcs.length > 0) {
         setNpcs(startingNpcs);
@@ -628,6 +643,7 @@ export function WorldSetupView({
       worldName: cleanWorldName,
       genre,
       genreLabel: currentPreset.label,
+      ...(mcRegion ? { region: mcRegion } : {}),
       setting: setting.trim(),
       rules: rules.trim(),
       atmosphere: atmosphere.trim(),
@@ -651,6 +667,8 @@ export function WorldSetupView({
           ? { personalRules: mcPersonalRules.trim() }
           : {}),
         ...(mcAvatarData.trim() ? { avatarData: mcAvatarData.trim() } : {}),
+        ...(mcRegion ? { region: mcRegion } : {}),
+        ...(mcStartingStats ? { startingStats: mcStartingStats } : {}),
         ...(hasAssets ? { assets: normalizedAssets } : {}),
         absentAtStart: mcAbsentAtStart,
       },
@@ -1545,6 +1563,14 @@ export function WorldSetupView({
                     )}
                   </div>
                 </div>
+
+                {/* Geographic Region & Starting Fame / Follow / Sub / Spotify Stats */}
+                <CharacterRegionAndStatsEditor
+                  region={mcRegion}
+                  onChangeRegion={setMcRegion}
+                  startingStats={mcStartingStats}
+                  onChangeStartingStats={setMcStartingStats}
+                />
 
                 {/* Personal Assets Block (Net Worth, Cash, BĐS, Garage, Studio/Catalog) */}
                 <CharacterPersonalAssetsEditor

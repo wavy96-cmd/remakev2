@@ -1,18 +1,30 @@
 import type {
   CharacterPersonalAssets,
   CharacterPresetFileV1,
+  CharacterStartingStats,
   PersonalGarageVehicle,
   PersonalRealEstateItem,
   PersonalStudioEquipmentItem,
   PlayerInfo,
   ShowbizEconomyState,
+  ShowbizRegionId,
   WorldGenreId,
   WorldSetupNpcDraft,
 } from '../types/ark';
 import {
+  formatCompactCountDot,
+  formatUsdStandard,
+  parseFormattedMoney,
+} from './currencyFormat';
+import {
   resolveMediaSourceToDataUrl,
   storeDataUrlInMediaVault,
 } from './mediaMemoryManager';
+import {
+  getShowbizRegionMeta,
+  isValidShowbizRegion,
+  normalizeStartingStats,
+} from './showbizRegionEngine';
 
 const MAX_EXPORT_AVATAR_BYTES = 1_600_000;
 const VAULT_OFFLOAD_THRESHOLD_CHARS = 48_000;
@@ -91,17 +103,9 @@ export function normalizeCharacterHandle(raw: unknown): string {
 }
 
 function toSafeMoney(val: unknown, fallback = 0): number {
-  if (typeof val === 'number' && Number.isFinite(val)) {
-    return Math.max(0, Number(val.toFixed(2)));
-  }
-  if (typeof val === 'string') {
-    const cleaned = val.replace(/[$,\s]/g, '').trim();
-    const num = Number(cleaned);
-    if (Number.isFinite(num) && num >= 0) {
-      return Math.max(0, Number(num.toFixed(2)));
-    }
-  }
-  return fallback;
+  if (val === null || val === undefined || val === '') return fallback;
+  const parsed = parseFormattedMoney(val);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 export function normalizeRealEstateList(raw: unknown): PersonalRealEstateItem[] {
@@ -511,6 +515,8 @@ export async function buildCharacterPresetFile(params: {
   personalRules?: string;
   absentAtStart?: boolean;
   avatarData?: string;
+  region?: ShowbizRegionId;
+  startingStats?: CharacterStartingStats;
   assets?: CharacterPersonalAssets;
   startingNpcs?: WorldSetupNpcDraft[];
   worldName?: string;
@@ -521,6 +527,10 @@ export async function buildCharacterPresetFile(params: {
   const assets = normalizePersonalAssets(params.assets);
   const totals = computePersonalAssetsTotals(assets);
   const normalizedNpcs = normalizeNpcDraftsForPreset(params.startingNpcs);
+  const normalizedStats = normalizeStartingStats(params.startingStats);
+  const validRegion = isValidShowbizRegion(params.region)
+    ? params.region
+    : undefined;
 
   return {
     format: 'ark-character-preset',
@@ -543,13 +553,18 @@ export async function buildCharacterPresetFile(params: {
         : {}),
       ...(params.absentAtStart ? { absentAtStart: true } : {}),
       ...(safeAvatar ? { avatarData: safeAvatar } : {}),
+      ...(validRegion ? { region: validRegion } : {}),
+      ...(normalizedStats ? { startingStats: normalizedStats } : {}),
       assets: {
         ...assets,
         netWorthUsd: totals.displayNetWorthUsd,
       },
     },
     ...(normalizedNpcs.length > 0 ? { startingNpcs: normalizedNpcs } : {}),
-    ...(params.worldName?.trim() || params.genre || params.genreLabel?.trim()
+    ...(params.worldName?.trim() ||
+    params.genre ||
+    params.genreLabel?.trim() ||
+    validRegion
       ? {
           meta: {
             ...(params.worldName?.trim()
@@ -559,6 +574,7 @@ export async function buildCharacterPresetFile(params: {
             ...(params.genreLabel?.trim()
               ? { genreLabel: params.genreLabel.trim().slice(0, 64) }
               : {}),
+            ...(validRegion ? { region: validRegion } : {}),
           },
         }
       : {}),
@@ -705,6 +721,37 @@ export function parseAndValidateCharacterPresetJson(
       ? (obj.meta as Record<string, unknown>)
       : undefined;
 
+  const rawRegion = charRaw.region ?? metaRaw?.region;
+  const parsedRegion = isValidShowbizRegion(rawRegion) ? rawRegion : undefined;
+  const rawStats =
+    charRaw.startingStats && typeof charRaw.startingStats === 'object'
+      ? (charRaw.startingStats as Record<string, unknown>)
+      : undefined;
+  const parsedStartingStats = rawStats
+    ? normalizeStartingStats({
+        fameTier:
+          typeof rawStats.fameTier === 'string'
+            ? (rawStats.fameTier as CharacterStartingStats['fameTier'])
+            : undefined,
+        instaFollowers:
+          rawStats.instaFollowers !== undefined
+            ? parseFormattedMoney(rawStats.instaFollowers, { integerOnly: true })
+            : undefined,
+        youtubeSubscribers:
+          rawStats.youtubeSubscribers !== undefined
+            ? parseFormattedMoney(rawStats.youtubeSubscribers, {
+                integerOnly: true,
+              })
+            : undefined,
+        spotifyMonthlyListeners:
+          rawStats.spotifyMonthlyListeners !== undefined
+            ? parseFormattedMoney(rawStats.spotifyMonthlyListeners, {
+                integerOnly: true,
+              })
+            : undefined,
+      })
+    : undefined;
+
   const preset: CharacterPresetFileV1 = {
     format: 'ark-character-preset',
     version: 1,
@@ -721,22 +768,26 @@ export function parseAndValidateCharacterPresetJson(
       ...(personalRules ? { personalRules } : {}),
       ...(absentAtStart ? { absentAtStart: true } : {}),
       ...(avatarData ? { avatarData } : {}),
+      ...(parsedRegion ? { region: parsedRegion } : {}),
+      ...(parsedStartingStats ? { startingStats: parsedStartingStats } : {}),
       assets,
     },
     ...(startingNpcs.length > 0 ? { startingNpcs } : {}),
-    ...(metaRaw
+    ...(metaRaw || parsedRegion
       ? {
           meta: {
-            ...(typeof metaRaw.worldName === 'string' && metaRaw.worldName.trim()
+            ...(typeof metaRaw?.worldName === 'string' &&
+            metaRaw.worldName.trim()
               ? { worldName: metaRaw.worldName.trim().slice(0, 96) }
               : {}),
-            ...(typeof metaRaw.genre === 'string' && metaRaw.genre.trim()
+            ...(typeof metaRaw?.genre === 'string' && metaRaw.genre.trim()
               ? { genre: metaRaw.genre.trim() as WorldGenreId }
               : {}),
-            ...(typeof metaRaw.genreLabel === 'string' &&
+            ...(typeof metaRaw?.genreLabel === 'string' &&
             metaRaw.genreLabel.trim()
               ? { genreLabel: metaRaw.genreLabel.trim().slice(0, 64) }
               : {}),
+            ...(parsedRegion ? { region: parsedRegion } : {}),
           },
         }
       : {}),
@@ -746,11 +797,7 @@ export function parseAndValidateCharacterPresetJson(
 }
 
 export function formatUsdShort(amount: number): string {
-  const n = Number(amount) || 0;
-  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
-  return `$${Math.round(n).toLocaleString('en-US')}`;
+  return formatUsdStandard(amount, { compact: true });
 }
 
 export function formatCharacterPersonalRulesAndAssetsNote(
@@ -760,6 +807,31 @@ export function formatCharacterPersonalRulesAndAssetsNote(
   const lines: string[] = [];
   if (player.handle) {
     lines.push(`@Tag / Handle MXH: ${player.handle}`);
+  }
+  if (player.region && isValidShowbizRegion(player.region)) {
+    const rm = getShowbizRegionMeta(player.region);
+    lines.push(`Khu vực / Thị trường hoạt động: ${rm.label}`);
+  }
+  if (player.startingStats) {
+    const bits: string[] = [];
+    if (player.startingStats.instaFollowers) {
+      bits.push(
+        `Insta ${formatCompactCountDot(player.startingStats.instaFollowers)}`,
+      );
+    }
+    if (player.startingStats.youtubeSubscribers) {
+      bits.push(
+        `YouTube ${formatCompactCountDot(player.startingStats.youtubeSubscribers)} sub`,
+      );
+    }
+    if (player.startingStats.spotifyMonthlyListeners) {
+      bits.push(
+        `Spotify ${formatCompactCountDot(player.startingStats.spotifyMonthlyListeners)} ML`,
+      );
+    }
+    if (bits.length > 0) {
+      lines.push(`Chỉ số mạng xã hội khởi đầu: ${bits.join(' · ')}`);
+    }
   }
   if (player.personalRules?.trim()) {
     lines.push(`Quy tắc riêng & ngôn ngữ nhân vật: ${player.personalRules.trim()}`);

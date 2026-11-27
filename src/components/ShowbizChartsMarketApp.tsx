@@ -1,14 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
   BarChart3,
   Bitcoin,
+  ChevronDown,
+  ChevronUp,
   Disc3,
   Flame,
+  Globe2,
   Music2,
   Plus,
   RefreshCw,
+  Search,
   TrendingDown,
   TrendingUp,
   Wallet,
@@ -21,7 +25,12 @@ import type {
   ShowbizMusicChartBoard,
   ShowbizMusicChartEntry,
   ShowbizPhoneState,
+  ShowbizRegionId,
 } from '../types/ark';
+import {
+  formatCompactCountDot,
+  parseFormattedMoney,
+} from '../utils/currencyFormat';
 import {
   addTrackToShowbizChart,
   computeShowbizNetWorthSummary,
@@ -31,8 +40,15 @@ import {
   refreshShowbizChartsAndMarket,
 } from '../utils/showbizEconomy';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
+import {
+  buildRegionMusicChartTop100,
+  getShowbizRegionMeta,
+  resolveShowbizRegion,
+} from '../utils/showbizRegionEngine';
+import { VirtualList } from './VirtualList';
 
 type MarketSubTab = 'billboard' | 'melon' | 'stock' | 'crypto';
+type ChartLimitMode = 10 | 25 | 100;
 
 interface ShowbizChartsMarketAppProps {
   state: ArkState;
@@ -84,6 +100,86 @@ const MiniSparkline: React.FC<{ points: number[]; positive: boolean }> = React.m
   );
 });
 
+const MusicChartRow: React.FC<{
+  entry: ShowbizMusicChartEntry;
+  onBridge: (entry: ShowbizMusicChartEntry) => void;
+}> = React.memo(({ entry, onBridge }) => {
+  const delta = entry.prevRank - entry.rank;
+  const isUp = delta > 0;
+  const isDown = delta < 0;
+  return (
+    <div
+      className={`flex items-center gap-2.5 border-b border-white/[0.05] px-3 py-2 transition-colors hover:bg-white/[0.03] ${
+        entry.isStoryArtist ? 'bg-sky-500/[0.06]' : ''
+      }`}
+    >
+      <div className="flex w-10 shrink-0 flex-col items-center justify-center text-center">
+        <span
+          className={`text-sm font-bold leading-none tabular-nums ${
+            entry.rank === 1
+              ? 'text-amber-300'
+              : entry.rank <= 3
+                ? 'text-sky-200'
+                : 'text-slate-200'
+          }`}
+        >
+          {entry.rank}
+        </span>
+        <span
+          className={`mt-1 text-[10px] font-semibold tabular-nums ${
+            isUp
+              ? 'text-emerald-400'
+              : isDown
+                ? 'text-rose-400'
+                : 'text-slate-500'
+          }`}
+        >
+          {isUp ? `▲ ${delta}` : isDown ? `▼ ${Math.abs(delta)}` : '—'}
+        </span>
+      </div>
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-[12.5px] font-bold text-slate-50">
+            {entry.title}
+          </span>
+          {entry.isStoryArtist && (
+            <span className="shrink-0 text-[10px] font-bold text-sky-300">
+              ★ Trong save
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-slate-400">
+          <span className="truncate font-medium text-slate-200">
+            {entry.artist}
+          </span>
+          <span>·</span>
+          <span className="tabular-nums">{entry.streamsLabel}</span>
+          <span>·</span>
+          <span className="tabular-nums">Đỉnh #{entry.peakRank}</span>
+          <span>·</span>
+          <span className="tabular-nums">{entry.weeksOnChart} tuần</span>
+        </div>
+        {entry.storyNote && (
+          <p className="mt-0.5 truncate text-[10px] text-sky-300/90">
+            {entry.storyNote}
+          </p>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onBridge(entry)}
+        title="Đưa thứ hạng ca khúc này vào mạch truyện"
+        className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl bg-white/[0.05] px-2 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] transition-colors hover:bg-emerald-500/20 hover:text-emerald-100 hover:ring-emerald-400/35"
+      >
+        <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+      </button>
+    </div>
+  );
+});
+MusicChartRow.displayName = 'MusicChartRow';
+
 export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = React.memo(({
   state,
   phone,
@@ -106,6 +202,30 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     ],
   );
   const [subTab, setSubTab] = useState<MarketSubTab>('billboard');
+  const [chartLimit, setChartLimit] = useState<ChartLimitMode>(10);
+  const [chartQuery, setChartQuery] = useState('');
+  /** Cho phép chuyển xem nguồn chart khu vực khác (VD: Melon Hàn Quốc) mà không ghi đè môi trường gốc của nhân vật */
+  const [viewedChartRegion, setViewedChartRegion] = useState<
+    'default' | ShowbizRegionId
+  >('default');
+
+  const activeRegion = useMemo(
+    () => resolveShowbizRegion(state, phone),
+    [state, phone],
+  );
+  const regionMeta = useMemo(
+    () => getShowbizRegionMeta(activeRegion),
+    [activeRegion],
+  );
+
+  const effectiveViewedRegion: ShowbizRegionId =
+    viewedChartRegion === 'default' ? activeRegion : viewedChartRegion;
+  const viewedRegionMeta = useMemo(
+    () => getShowbizRegionMeta(effectiveViewedRegion),
+    [effectiveViewedRegion],
+  );
+  const isViewingAlternateRegion =
+    subTab === 'melon' && effectiveViewedRegion !== activeRegion;
 
   // Release track form
   const [releaseOpen, setReleaseOpen] = useState(false);
@@ -130,12 +250,117 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     return map;
   }, [economy.holdings]);
 
-  const activeChartEntries: ShowbizMusicChartEntry[] =
-    subTab === 'billboard'
-      ? economy.billboard
-      : subTab === 'melon'
-        ? economy.melon
-        : [];
+  const alternateRegionalChart = useMemo(() => {
+    if (subTab !== 'melon' || effectiveViewedRegion === activeRegion) {
+      return null;
+    }
+    const baseEntries = buildRegionMusicChartTop100(
+      'melon',
+      effectiveViewedRegion,
+    );
+    const cutoffDaily = viewedRegionMeta.spotifyRegional100CutoffDaily;
+    // Tuân thủ nghiêm ngặt quy tắc chống ưu tiên: chỉ ghép bài của Main nếu lượng nghe ngày thực tế >= mốc #100 của thị trường đang xem
+    const qualifyingMainEntries: Array<{
+      entry: ShowbizMusicChartEntry;
+      daily: number;
+    }> = [];
+    for (const rel of phone.musicReleases || []) {
+      const daily =
+        typeof rel.spotifyDailyStreams === 'number' &&
+        rel.spotifyDailyStreams > 0
+          ? Math.round(rel.spotifyDailyStreams)
+          : Math.round((rel.spotifyStreams || rel.viewsCount || 0) * 0.14);
+      if (daily >= cutoffDaily) {
+        const streamsLabel =
+          effectiveViewedRegion === 'kpop_korea'
+            ? `${formatCompactCountDot(Math.round(daily * 0.28))} ULs`
+            : `${formatCompactCountDot(daily)}/ngày`;
+        qualifyingMainEntries.push({
+          daily,
+          entry: {
+            id: `melon_alt_${effectiveViewedRegion}_mc_${rel.id}`,
+            board: 'melon',
+            rank: 100,
+            prevRank: 100,
+            peakRank: 100,
+            weeksOnChart: Math.max(
+              1,
+              Math.ceil((Date.now() - rel.createdAt) / (7 * 86_400_000)),
+            ),
+            title: rel.title,
+            artist: rel.artistName,
+            isStoryArtist: true,
+            streamsLabel,
+            trendScore: Math.min(99, Math.max(40, Math.round(52 + daily / (cutoffDaily * 0.12)))),
+            storyNote: `Đủ ngưỡng stream thực tế để góp mặt trên ${viewedRegionMeta.regionalChartTitle}`,
+          },
+        });
+      }
+    }
+
+    if (qualifyingMainEntries.length === 0) {
+      return baseEntries;
+    }
+
+    const combined = [
+      ...baseEntries.map((e, idx) => ({
+        entry: e,
+        score: e.trendScore || 100 - idx,
+      })),
+      ...qualifyingMainEntries.map((q) => ({
+        entry: q.entry,
+        score: q.entry.trendScore,
+      })),
+    ];
+    combined.sort((a, b) => b.score - a.score);
+    return combined.slice(0, 100).map((item, idx) => ({
+      ...item.entry,
+      rank: idx + 1,
+      peakRank: Math.min(item.entry.peakRank || idx + 1, idx + 1),
+    }));
+  }, [
+    subTab,
+    effectiveViewedRegion,
+    activeRegion,
+    viewedRegionMeta.spotifyRegional100CutoffDaily,
+    viewedRegionMeta.regionalChartTitle,
+    phone.musicReleases,
+  ]);
+
+  const activeChartEntries: ShowbizMusicChartEntry[] = useMemo(() => {
+    if (subTab === 'billboard') return economy.billboard;
+    if (subTab === 'melon') {
+      return alternateRegionalChart || economy.melon;
+    }
+    return [];
+  }, [subTab, economy.billboard, economy.melon, alternateRegionalChart]);
+
+  const filteredChartEntries = useMemo(() => {
+    const q = chartQuery.trim().toLowerCase();
+    if (!q) return activeChartEntries;
+    return activeChartEntries.filter((e) =>
+      `${e.title} ${e.artist} ${e.rank}`.toLowerCase().includes(q),
+    );
+  }, [activeChartEntries, chartQuery]);
+
+  const visibleChartEntries = useMemo(() => {
+    if (chartQuery.trim()) return filteredChartEntries;
+    return filteredChartEntries.slice(0, chartLimit);
+  }, [filteredChartEntries, chartLimit, chartQuery]);
+
+  const mainChartEntry = useMemo(() => {
+    const mcLower = mc.name.toLowerCase();
+    const mcRealLower = mc.realName.toLowerCase();
+    return (
+      activeChartEntries.find((e) => {
+        const a = e.artist.toLowerCase();
+        return (
+          (mcLower.length >= 2 && a.includes(mcLower)) ||
+          (mcRealLower.length >= 2 && a.includes(mcRealLower))
+        );
+      }) || null
+    );
+  }, [activeChartEntries, mc.name, mc.realName]);
 
   const filteredAssets: ShowbizMarketAsset[] = useMemo(() => {
     if (subTab === 'stock') {
@@ -180,7 +405,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     setTrackNote('');
     setReleaseOpen(false);
     onShowBanner?.(
-      `Đã đưa "${title}" (${artist}) lên ${board === 'billboard' ? 'Billboard Hot 100' : 'Melon Top 100'}.`,
+      `Đã đưa "${title}" (${artist}) lên ${board === 'billboard' ? 'Billboard Hot 100' : regionMeta.regionalChartTitle}.`,
       'info',
     );
   };
@@ -204,7 +429,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
   };
 
   const handleExecuteTrade = (asset: ShowbizMarketAsset) => {
-    const qty = Number(tradeQtyDraft);
+    const qty = parseFormattedMoney(tradeQtyDraft);
     const res = executeShowbizMarketTrade(economy, {
       assetId: asset.id,
       side: tradeSide,
@@ -219,13 +444,35 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
     onShowBanner?.(res.message, 'info');
   };
 
-  const handleBridgeChartEntry = (entry: ShowbizMusicChartEntry) => {
-    const boardName =
-      entry.board === 'billboard' ? 'Billboard Hot 100' : 'Melon Top 100';
-    onBridgeToStory(
-      `[Cập nhật từ Điện thoại Showbiz — ${boardName}]\nCa khúc "${entry.title}" của ${entry.artist} hiện đang giữ hạng #${entry.rank} (${entry.streamsLabel}, đỉnh #${entry.peakRank}). ${entry.storyNote ? `Ghi nhận: ${entry.storyNote}. ` : ''}Hãy đưa diễn biến bảng xếp hạng này vào mạch truyện hiện tại một cách tự nhiên.`,
-    );
-  };
+  const handleBridgeChartEntry = useCallback(
+    (entry: ShowbizMusicChartEntry) => {
+      const boardName =
+        entry.board === 'billboard'
+          ? `Billboard Hot 100 (${regionMeta.shortLabel})`
+          : `${viewedRegionMeta.regionalChartTitle} (${viewedRegionMeta.shortLabel})`;
+      onBridgeToStory(
+        `[Cập nhật từ Điện thoại Showbiz — ${boardName}]\nCa khúc "${entry.title}" của ${entry.artist} hiện đang giữ hạng #${entry.rank} (${entry.streamsLabel}, đỉnh #${entry.peakRank}). ${entry.storyNote ? `Ghi nhận: ${entry.storyNote}. ` : ''}Hãy đưa diễn biến bảng xếp hạng này vào mạch truyện hiện tại một cách tự nhiên.`,
+      );
+    },
+    [
+      onBridgeToStory,
+      regionMeta.shortLabel,
+      viewedRegionMeta.regionalChartTitle,
+      viewedRegionMeta.shortLabel,
+    ],
+  );
+
+  const getChartItemKey = useCallback(
+    (item: ShowbizMusicChartEntry) => item.id,
+    [],
+  );
+  const estimateChartRowHeight = useCallback(() => 64, []);
+  const renderChartRow = useCallback(
+    (item: ShowbizMusicChartEntry) => (
+      <MusicChartRow entry={item} onBridge={handleBridgeChartEntry} />
+    ),
+    [handleBridgeChartEntry],
+  );
 
   const handleBridgeAsset = (asset: ShowbizMarketAsset) => {
     const holding = holdingsByAssetId.get(asset.id);
@@ -289,7 +536,20 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
           {(
             [
               { id: 'billboard', label: 'Billboard', icon: Flame },
-              { id: 'melon', label: 'Melon', icon: Music2 },
+              {
+                id: 'melon',
+                label:
+                  effectiveViewedRegion === 'kpop_korea'
+                    ? 'Melon 100'
+                    : effectiveViewedRegion === 'vpop_vietnam'
+                      ? 'V-Pop 100'
+                      : effectiveViewedRegion === 'jpop_japan'
+                        ? 'Japan 100'
+                        : effectiveViewedRegion === 'uk_europe'
+                          ? 'UK 100'
+                          : 'Top Khu vực',
+                icon: Music2,
+              },
               { id: 'stock', label: 'Cổ phiếu', icon: TrendingUp },
               { id: 'crypto', label: 'Coin', icon: Bitcoin },
             ] as const
@@ -325,7 +585,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                   Đưa ca khúc mới lên{' '}
                   {subTab === 'billboard'
                     ? 'Billboard Hot 100'
-                    : 'Melon Top 100'}
+                    : regionMeta.regionalChartTitle}
                 </span>
                 <button
                   type="button"
@@ -371,106 +631,186 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
             </div>
           )}
 
+          {/* Anti-privilege & Region / Chart Source Switcher + Search & Collapse/Expand */}
+          <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-[#101829]/95 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-sky-200">
+                <Globe2 className="h-3.5 w-3.5 text-sky-300" />
+                <span>
+                  {isViewingAlternateRegion
+                    ? `Đang xem: ${viewedRegionMeta.shortLabel} (Mặc định: ${regionMeta.shortLabel})`
+                    : `Thị trường mặc định: ${regionMeta.shortLabel}`}
+                </span>
+              </span>
+              <span
+                className={`rounded-lg px-2 py-0.5 text-[10.5px] font-bold tabular-nums ${
+                  mainChartEntry
+                    ? 'bg-emerald-500/18 text-emerald-200 ring-1 ring-emerald-400/35'
+                    : 'bg-white/[0.05] text-slate-300 ring-1 ring-white/[0.08]'
+                }`}
+              >
+                {mainChartEntry
+                  ? `${mc.name}: #${mainChartEntry.rank}/100`
+                  : `${mc.name}: Ngoài Top 100`}
+              </span>
+            </div>
+
+            {/* Chart Source / Region Switcher (Default / Melon Korea / US West / Global / UK / V-Pop / J-Pop) */}
+            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#090f1d] p-1 ring-1 ring-inset ring-white/[0.06]">
+              <span className="px-1.5 text-[10px] font-semibold text-slate-400">
+                Nguồn chart:
+              </span>
+              {(
+                [
+                  {
+                    id: 'default' as const,
+                    label: `Mặc định (${regionMeta.shortLabel})`,
+                  },
+                  { id: 'kpop_korea' as const, label: 'Melon · Hàn Quốc' },
+                  { id: 'us_west_global' as const, label: 'US West · Apple' },
+                  { id: 'global_international' as const, label: 'Global' },
+                  { id: 'uk_europe' as const, label: 'UK 100' },
+                  { id: 'vpop_vietnam' as const, label: 'V-Pop' },
+                  { id: 'jpop_japan' as const, label: 'Japan 100' },
+                ] as const
+              )
+                .filter(
+                  (opt) => opt.id === 'default' || opt.id !== activeRegion,
+                )
+                .map((opt) => {
+                  const isActive =
+                    opt.id === 'default'
+                      ? viewedChartRegion === 'default' ||
+                        effectiveViewedRegion === activeRegion
+                      : subTab === 'melon' && viewedChartRegion === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        if (opt.id === 'default') {
+                          setViewedChartRegion('default');
+                        } else {
+                          setViewedChartRegion(opt.id);
+                          if (subTab !== 'melon') {
+                            setSubTab('melon');
+                          }
+                        }
+                      }}
+                      className={`min-h-[26px] rounded-lg px-2 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                        isActive
+                          ? opt.id === 'kpop_korea'
+                            ? 'bg-emerald-500/25 text-emerald-100 ring-1 ring-inset ring-emerald-400/45'
+                            : 'bg-sky-500/25 text-sky-100 ring-1 ring-inset ring-sky-400/40'
+                          : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative min-w-[140px] flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={chartQuery}
+                  onChange={(e) => setChartQuery(e.target.value)}
+                  placeholder="Tìm ca khúc, nghệ sĩ, hạng..."
+                  className="min-h-[34px] w-full rounded-xl bg-[#090f1d] pr-2.5 pl-8 text-[11.5px] text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.09] focus:outline-none focus:ring-sky-400/45"
+                />
+              </div>
+              <div className="inline-flex rounded-xl bg-[#090f1d] p-0.5 ring-1 ring-inset ring-white/[0.08]">
+                {([10, 25, 100] as const).map((lim) => (
+                  <button
+                    key={lim}
+                    type="button"
+                    onClick={() => setChartLimit(lim)}
+                    className={`min-h-[30px] rounded-lg px-2 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                      chartLimit === lim
+                        ? 'bg-sky-500/25 text-sky-100'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {lim === 100 ? 'Đủ 100' : `Top ${lim}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#101829]/95">
             <div className="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-2.5 text-[11px] font-semibold text-slate-400">
               <span>
                 {subTab === 'billboard'
-                  ? 'Billboard Hot 100 · Toàn cầu & Save'
-                  : 'Melon Top 100 · Thời gian thực'}
+                  ? `Billboard Hot 100 · ${regionMeta.shortLabel}`
+                  : `${viewedRegionMeta.regionalChartTitle} · ${viewedRegionMeta.shortLabel}`}
               </span>
               <span className="tabular-nums">
-                {activeChartEntries.length} ca khúc
+                {visibleChartEntries.length}/{filteredChartEntries.length} ca khúc
               </span>
             </div>
-            <div className="divide-y divide-white/[0.05]">
-              {activeChartEntries.map((entry) => {
-                const delta = entry.prevRank - entry.rank;
-                const isUp = delta > 0;
-                const isDown = delta < 0;
-                return (
-                  <div
+
+            {visibleChartEntries.length === 0 ? (
+              <div className="p-5 text-center text-xs text-slate-400">
+                Không tìm thấy ca khúc khớp bộ lọc.
+              </div>
+            ) : visibleChartEntries.length <= 15 ? (
+              <div>
+                {visibleChartEntries.map((entry) => (
+                  <MusicChartRow
                     key={entry.id}
-                    className={`flex items-center gap-2.5 px-3 py-2 transition-colors hover:bg-white/[0.03] ${
-                      entry.isStoryArtist ? 'bg-sky-500/[0.06]' : ''
-                    }`}
-                  >
-                    {/* Rank + Movement */}
-                    <div className="flex w-10 shrink-0 flex-col items-center justify-center text-center">
-                      <span
-                        className={`text-base font-bold leading-none tabular-nums ${
-                          entry.rank === 1
-                            ? 'text-amber-300'
-                            : entry.rank <= 3
-                              ? 'text-sky-200'
-                              : 'text-slate-200'
-                        }`}
-                      >
-                        {entry.rank}
-                      </span>
-                      <span
-                        className={`mt-1 text-[10px] font-semibold tabular-nums ${
-                          isUp
-                            ? 'text-emerald-400'
-                            : isDown
-                              ? 'text-rose-400'
-                              : 'text-slate-500'
-                        }`}
-                      >
-                        {isUp
-                          ? `▲ ${delta}`
-                          : isDown
-                            ? `▼ ${Math.abs(delta)}`
-                            : '—'}
-                      </span>
-                    </div>
+                    entry={entry}
+                    onBridge={handleBridgeChartEntry}
+                  />
+                ))}
+              </div>
+            ) : (
+              <VirtualList
+                items={visibleChartEntries}
+                getItemKey={getChartItemKey}
+                estimateItemHeight={estimateChartRowHeight}
+                renderItem={renderChartRow}
+                scrollMode="container"
+                gap={0}
+                overscanPx={260}
+                fallbackViewportHeight={420}
+                className="max-h-[440px] overflow-y-auto"
+                ariaLabel="Bảng xếp hạng âm nhạc 1 đến 100"
+              />
+            )}
 
-                    {/* Track & Artist */}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[13px] font-bold text-slate-50">
-                          {entry.title}
-                        </span>
-                        {entry.isStoryArtist && (
-                          <span className="shrink-0 text-[10px] font-bold text-sky-300">
-                            ★ Trong save
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-400">
-                        <span className="truncate font-medium text-slate-200">
-                          {entry.artist}
-                        </span>
-                        <span>·</span>
-                        <span className="tabular-nums">{entry.streamsLabel}</span>
-                        <span>·</span>
-                        <span className="tabular-nums">
-                          Đỉnh #{entry.peakRank}
-                        </span>
-                        <span>·</span>
-                        <span className="tabular-nums">
-                          {entry.weeksOnChart} tuần
-                        </span>
-                      </div>
-                      {entry.storyNote && (
-                        <p className="mt-0.5 truncate text-[10.5px] text-sky-300/90">
-                          {entry.storyNote}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Story Bridge Trigger */}
-                    <button
-                      type="button"
-                      onClick={() => handleBridgeChartEntry(entry)}
-                      title="Đưa thứ hạng ca khúc này vào mạch truyện"
-                      className="inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-xl bg-white/[0.05] px-2.5 text-[11px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.08] transition-colors hover:bg-emerald-500/20 hover:text-emerald-100 hover:ring-emerald-400/35"
-                    >
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+            {!chartQuery.trim() && filteredChartEntries.length > 10 && (
+              <div className="border-t border-white/[0.06] bg-[#0b1220] p-2 text-center">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setChartLimit((prev) =>
+                      prev === 10 ? 25 : prev === 25 ? 100 : 10,
+                    )
+                  }
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white/[0.06] px-3.5 text-[11.5px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12]"
+                >
+                  {chartLimit < 100 ? (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                      <span>
+                        {chartLimit === 10
+                          ? `Mở rộng Top 25`
+                          : `Mở rộng đầy đủ 1–${filteredChartEntries.length}`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      <span>Thu gọn về Top 10</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -543,7 +883,7 @@ export const ShowbizChartsMarketApp: React.FC<ShowbizChartsMarketAppProps> = Rea
                   ? (asset.priceUsd - holding.avgCostUsd) * holding.quantity
                   : 0;
 
-                const parsedQty = Math.max(0, Number(tradeQtyDraft) || 0);
+                const parsedQty = Math.max(0, parseFormattedMoney(tradeQtyDraft));
                 const orderTotal = parsedQty * asset.priceUsd;
                 const activeBalance =
                   tradeAccount === 'company'

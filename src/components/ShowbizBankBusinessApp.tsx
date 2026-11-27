@@ -56,6 +56,7 @@ import {
   getVehicleTypeLabel,
 } from '../utils/characterPreset';
 import { getShowbizMcProfile } from '../utils/showbizPhone';
+import { CurrencyInput } from './CurrencyInput';
 
 interface ShowbizBankBusinessAppProps {
   state: ArkState;
@@ -101,19 +102,19 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
 
   // Record income/expense form
   const [txDir, setTxDir] = useState<'in' | 'out'>('in');
-  const [txAmount, setTxAmount] = useState('15000');
+  const [txAmount, setTxAmount] = useState<number>(15000);
   const [txTitle, setTxTitle] = useState('');
   const [txNote, setTxNote] = useState('');
 
   // Internal transfer form
-  const [transferAmount, setTransferAmount] = useState('20000');
+  const [transferAmount, setTransferAmount] = useState<number>(20000);
 
   // New business venture form (sample investment templates collapsed by default to keep vertical density sleek)
   const [templatesExpanded, setTemplatesExpanded] = useState(false);
   const [ventureCategory, setVentureCategory] =
     useState<ShowbizBusinessCategory>('music_project');
   const [ventureName, setVentureName] = useState('');
-  const [ventureCapital, setVentureCapital] = useState('30000');
+  const [ventureCapital, setVentureCapital] = useState<number>(30000);
 
   // Real Estate / Garage / Equipment quick drawers inside BĐS & Garage tab
   const [assetSubView, setAssetSubView] = useState<'realestate' | 'garage' | 'equipment'>('realestate');
@@ -125,7 +126,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
   const [newEqName, setNewEqName] = useState('');
   const [newEqCat, setNewEqCat] =
     useState<PersonalStudioEquipmentItem['category']>('studio');
-  const [newEqValue, setNewEqValue] = useState('15000');
+  const [newEqValue, setNewEqValue] = useState<number>(15000);
 
   const netWorth = useMemo(
     () => computeShowbizNetWorthSummary(economy),
@@ -162,7 +163,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
   const handleSelectTemplate = (tpl: (typeof SHOWBIZ_BUSINESS_TEMPLATES)[number]) => {
     setVentureCategory(tpl.category);
     setVentureName(tpl.name);
-    setVentureCapital(String(tpl.minCapitalUsd));
+    setVentureCapital(tpl.minCapitalUsd);
     setTemplatesExpanded(false);
   };
 
@@ -170,7 +171,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     const res = recordShowbizBankTransaction(economy, {
       account: accountMode,
       direction: txDir,
-      amountUsd: Number(txAmount),
+      amountUsd: txAmount,
       title: txTitle,
       note: txNote,
       type: txDir === 'in' ? 'income' : 'expense',
@@ -190,7 +191,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     const res = transferBetweenShowbizAccounts(
       economy,
       accountMode,
-      Number(transferAmount),
+      transferAmount,
     );
     if (!res.ok) {
       onShowBanner?.(res.error, 'err');
@@ -200,8 +201,8 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
     setDrawer('none');
     onShowBanner?.(
       accountMode === 'personal'
-        ? `Đã chuyển ${formatUsd(Number(transferAmount))} sang quỹ ${economy.companyName}.`
-        : `Đã rút ${formatUsd(Number(transferAmount))} về Tài khoản cá nhân.`,
+        ? `Đã chuyển ${formatUsd(transferAmount)} sang quỹ ${economy.companyName}.`
+        : `Đã rút ${formatUsd(transferAmount)} về Tài khoản cá nhân.`,
       'info',
     );
   };
@@ -214,7 +215,7 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
       name: ventureName || tpl?.name || 'Dự án Showbiz mới',
       category: ventureCategory,
       account: accountMode,
-      capitalUsd: Number(ventureCapital),
+      capitalUsd: ventureCapital,
       monthlyYieldPct: tpl?.defaultYieldPct,
       riskLevel: tpl?.riskLevel,
     });
@@ -354,11 +355,11 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
       addPersonalEquipmentItem(prev, {
         name: newEqName,
         category: newEqCat,
-        estimatedValueUsd: Number(newEqValue) || 0,
+        estimatedValueUsd: newEqValue || 0,
       }),
     );
     setNewEqName('');
-    setNewEqValue('15000');
+    setNewEqValue(15000);
     onShowBanner?.('Đã thêm vào danh mục Studio / Thiết bị / Catalog.', 'info');
   };
 
@@ -595,13 +596,10 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
               className="min-h-[38px] w-full rounded-xl bg-[#0a101e] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-emerald-400/50"
             />
             <div className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min="1000"
-                step="1000"
+              <CurrencyInput
                 value={ventureCapital}
-                onChange={(e) => setVentureCapital(e.target.value)}
-                placeholder="Vốn (USD)"
+                onChangeValue={setVentureCapital}
+                placeholder="Vốn (VD: 30.000)"
                 className="min-h-[38px] min-w-0 flex-1 rounded-xl bg-[#0a101e] px-3 text-xs font-semibold text-slate-100 tabular-nums ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-emerald-400/50"
               />
               <button
@@ -658,13 +656,10 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
               placeholder="Nội dung (VD: Ký đại sứ thương hiệu...)"
               className="min-h-[38px] w-full rounded-xl bg-[#0a101e] px-3 text-xs text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
             />
-            <input
-              type="number"
-              min="1"
-              step="100"
+            <CurrencyInput
               value={txAmount}
-              onChange={(e) => setTxAmount(e.target.value)}
-              placeholder="Số tiền USD"
+              onChangeValue={setTxAmount}
+              placeholder="Số tiền USD (VD: 15.000)"
               className="min-h-[38px] w-full rounded-xl bg-[#0a101e] px-3 text-xs font-semibold text-slate-100 tabular-nums ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-sky-400/50"
             />
           </div>
@@ -697,13 +692,10 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
               : `Rút tiền từ ${economy.companyName} → Tài khoản Cá nhân`}
           </div>
           <div className="flex items-center gap-1.5">
-            <input
-              type="number"
-              min="100"
-              step="500"
+            <CurrencyInput
               value={transferAmount}
-              onChange={(e) => setTransferAmount(e.target.value)}
-              placeholder="Số tiền USD"
+              onChangeValue={setTransferAmount}
+              placeholder="Số tiền USD (VD: 20.000)"
               className="min-h-[38px] min-w-0 flex-1 rounded-xl bg-[#0a101e] px-3 text-xs font-semibold text-slate-100 tabular-nums ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-amber-400/50"
             />
             <button
@@ -1085,12 +1077,10 @@ export const ShowbizBankBusinessApp: React.FC<ShowbizBankBusinessAppProps> = Rea
                   </select>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min={0}
+                  <CurrencyInput
                     value={newEqValue}
-                    onChange={(e) => setNewEqValue(e.target.value)}
-                    placeholder="Giá trị ước tính (USD)"
+                    onChangeValue={setNewEqValue}
+                    placeholder="Giá trị ước tính (VD: 15.000)"
                     className="flex-1 rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11.5px] text-slate-100 placeholder-slate-500 focus:border-sky-400/50 focus:outline-none tabular-nums"
                   />
                   <button

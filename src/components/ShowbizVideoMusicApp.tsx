@@ -1,13 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
   BadgeCheck,
   BookOpenCheck,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Disc3,
   Eye,
+  FileText,
   Flame,
+  Globe2,
   Heart,
   ImagePlus,
   Loader2,
@@ -15,6 +19,7 @@ import {
   Music2,
   Play,
   RefreshCw,
+  Search,
   Send,
   Sparkles,
   Trash2,
@@ -27,12 +32,15 @@ import {
 import type {
   ArkState,
   ShowbizFanCommentTone,
+  ShowbizLyricBarPresetId,
   ShowbizMusicComment,
   ShowbizMusicRelease,
   ShowbizMusicReleaseType,
   ShowbizPhoneState,
   ShowbizTrendingCategory,
   ShowbizTrendingItem,
+  ShowbizYoutubeChannelEntry,
+  ShowbizYoutubeCreatorType,
 } from '../types/ark';
 import { hasImageGeneratorConfigured } from '../types/ark';
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
@@ -50,9 +58,18 @@ import {
   syncYoutubeSubLeaderboard,
 } from '../utils/showbizMediaEngine';
 import { getShowbizMcProfile, makeShowbizHandle } from '../utils/showbizPhone';
+import {
+  getShowbizRegionMeta,
+  resolveActiveFourBarFocus,
+  SHOWBIZ_LYRIC_BAR_PRESETS,
+  sliceLyricsIntoFourBarBlocks,
+} from '../utils/showbizRegionEngine';
+import { VirtualList } from './VirtualList';
 
 type VideoMusicSubTab = 'trending' | 'leaderboard' | 'upload' | 'my_music';
 type FanToneFilter = 'all' | 'fan' | 'netizen' | 'hater' | 'critic';
+type CreatorTypeFilter = 'all' | 'music' | 'streamer' | 'vlogger' | 'podcast';
+type LeaderboardLimitMode = 10 | 25 | 100;
 
 interface ShowbizVideoMusicAppProps {
   state: ArkState;
@@ -229,6 +246,112 @@ const TrendingThumb: React.FC<{
   );
 });
 
+const CREATOR_TYPE_BADGE: Record<ShowbizYoutubeCreatorType, string> = {
+  artist: 'Nghệ sĩ',
+  label: 'Hãng đĩa',
+  streamer: 'Streamer',
+  vlogger: 'Vlogger',
+  entertainment: 'Giải trí / Viral',
+  podcast: 'Podcast / Media',
+  npc: 'Nhân vật truyện',
+};
+
+const YoutubeLeaderboardRow: React.FC<{
+  ch: ShowbizYoutubeChannelEntry;
+}> = React.memo(({ ch }) => {
+  const rankDelta =
+    typeof ch.prevRank === 'number' ? ch.prevRank - ch.rank : 0;
+  const rankBadgeClass =
+    ch.rank === 1
+      ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/40'
+      : ch.rank === 2
+        ? 'bg-slate-200/15 text-slate-100 ring-1 ring-slate-300/35'
+        : ch.rank === 3
+          ? 'bg-orange-400/20 text-orange-200 ring-1 ring-orange-400/35'
+          : ch.rank <= 10
+            ? 'bg-rose-500/15 text-rose-200 ring-1 ring-rose-400/25'
+            : 'bg-white/[0.05] text-slate-300';
+
+  return (
+    <div
+      className={`flex items-center gap-2.5 border-b border-white/[0.05] px-3 py-2.5 ${
+        ch.isMain
+          ? 'bg-rose-500/14 ring-1 ring-inset ring-rose-400/35'
+          : ch.isStoryNpc
+            ? 'bg-emerald-500/[0.05]'
+            : ''
+      }`}
+    >
+      <div
+        className={`flex h-7 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-extrabold tabular-nums ${rankBadgeClass}`}
+      >
+        {ch.rank}
+      </div>
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1">
+          <span
+            className={`truncate text-xs font-bold ${
+              ch.isMain ? 'text-rose-100' : 'text-slate-100'
+            }`}
+          >
+            {ch.name}
+          </span>
+          {ch.verified && (
+            <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+          )}
+          {ch.isMain && (
+            <span className="shrink-0 text-[10px] font-bold text-rose-300">
+              · Bạn
+            </span>
+          )}
+          {ch.isStoryNpc && !ch.isMain && (
+            <span className="shrink-0 text-[10px] font-semibold text-emerald-300">
+              · Save
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-slate-400">
+          {ch.creatorType && (
+            <span className="font-medium text-sky-300/90">
+              {CREATOR_TYPE_BADGE[ch.creatorType]}
+            </span>
+          )}
+          {ch.creatorType && <span aria-hidden="true">·</span>}
+          <span className="truncate">{ch.category}</span>
+          {rankDelta !== 0 && (
+            <span
+              className={`inline-flex items-center font-semibold tabular-nums ${
+                rankDelta > 0 ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              {rankDelta > 0 ? (
+                <ArrowUpRight className="h-3 w-3" />
+              ) : (
+                <ArrowDownRight className="h-3 w-3" />
+              )}
+              {Math.abs(rankDelta)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="shrink-0 text-right tabular-nums">
+        <div className="text-xs font-bold text-white">
+          {formatCompactMediaCount(ch.subscribers)}{' '}
+          <span className="text-[10px] font-normal text-rose-300">sub</span>
+        </div>
+        {typeof ch.instaFollowers === 'number' && ch.instaFollowers > 0 && (
+          <div className="text-[10px] text-slate-400">
+            IG {formatCompactMediaCount(ch.instaFollowers)}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+YoutubeLeaderboardRow.displayName = 'YoutubeLeaderboardRow';
+
 export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
   React.memo(({ state, phone, onUpdatePhone, onBridgeToStory, onShowBanner }) => {
     const mc = useMemo(
@@ -259,31 +382,41 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
       [state, phone],
     );
     const creatorStats = boardSync.creatorStats;
+    const regionMeta = useMemo(
+      () => getShowbizRegionMeta(boardSync.region),
+      [boardSync.region],
+    );
 
-    // Khởi tạo & lưu bền vững creatorStats + BXH 20 kênh Sub YouTube theo save ở luồng nhàn rỗi (không chặn UI)
-    const didInitBoardRef = useRef(false);
+    // Khởi tạo & lưu bền vững creatorStats + BXH 1–100 Sub YouTube theo khu vực địa lý (không chặn UI)
+    const didInitBoardRef = useRef<string>('');
     useEffect(() => {
-      if (didInitBoardRef.current) return;
+      const targetKey = `${boardSync.region}_${phone.youtubeSubLeaderboard?.length || 0}`;
+      if (didInitBoardRef.current === targetKey) return;
       const hasStats =
         typeof phone.creatorStats?.youtubeSubscribers === 'number' &&
-        typeof phone.creatorStats?.instaFollowers === 'number';
+        typeof phone.creatorStats?.instaFollowers === 'number' &&
+        phone.creatorStats?.activeRegion === boardSync.region;
       const hasBoard =
         Array.isArray(phone.youtubeSubLeaderboard) &&
-        phone.youtubeSubLeaderboard.length >= 20;
+        phone.youtubeSubLeaderboard.length >= 95 &&
+        phone.youtubeSubLeaderboard.every((r) => !r.region || r.region === boardSync.region);
       if (hasStats && hasBoard) {
-        didInitBoardRef.current = true;
+        didInitBoardRef.current = targetKey;
         return;
       }
-      didInitBoardRef.current = true;
+      didInitBoardRef.current = targetKey;
       const win = window as Window & {
         requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
         cancelIdleCallback?: (id: number) => void;
       };
       const commit = () => {
         onUpdatePhone((prev) => {
-          const synced = syncYoutubeSubLeaderboard(state, prev);
+          const synced = syncYoutubeSubLeaderboard(state, prev, {
+            forceRebuildRegion: true,
+          });
           return {
             ...prev,
+            activeRegion: synced.region,
             creatorStats: synced.creatorStats,
             youtubeSubLeaderboard: synced.leaderboard,
             lastYoutubeBoardUpdatedAt: synced.updatedAt,
@@ -296,7 +429,13 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
       }
       const timer = window.setTimeout(commit, 120);
       return () => window.clearTimeout(timer);
-    }, [phone.creatorStats, phone.youtubeSubLeaderboard, onUpdatePhone, state]);
+    }, [
+      boardSync.region,
+      phone.creatorStats,
+      phone.youtubeSubLeaderboard,
+      onUpdatePhone,
+      state,
+    ]);
 
     const [subTab, setSubTab] = useState<VideoMusicSubTab>(
       musicReleases.length > 0 && trendingItems.length === 0
@@ -304,6 +443,13 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
         : 'trending',
     );
     const [refreshingTrending, setRefreshingTrending] = useState(false);
+
+    // BXH 1–100 filter & collapse/expand controls
+    const [leaderboardLimit, setLeaderboardLimit] =
+      useState<LeaderboardLimitMode>(10);
+    const [creatorFilter, setCreatorFilter] =
+      useState<CreatorTypeFilter>('all');
+    const [leaderboardQuery, setLeaderboardQuery] = useState('');
 
     // Upload Music draft state (isolated from chat-turn pendingImages!)
     const [titleDraft, setTitleDraft] = useState('');
@@ -313,6 +459,10 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
     const [artistDraft, setArtistDraft] = useState(mc.name);
     const [handleDraft, setHandleDraft] = useState(mc.handle);
     const [descDraft, setDescDraft] = useState('');
+    const [lyricsDraft, setLyricsDraft] = useState('');
+    const [lyricBarPresetDraft, setLyricBarPresetDraft] =
+      useState<ShowbizLyricBarPresetId>('hook_4');
+    const [lyricBarFocusDraft, setLyricBarFocusDraft] = useState('');
     const [coverAvatarDraft, setCoverAvatarDraft] = useState<string | undefined>(
       undefined,
     );
@@ -326,6 +476,8 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
       musicReleases[0]?.id || '',
     );
     const [toneFilter, setToneFilter] = useState<FanToneFilter>('all');
+    const [showFullLyricsDetail, setShowFullLyricsDetail] = useState(false);
+    const [selectedEpTrackId, setSelectedEpTrackId] = useState<string>('');
     const [refreshingReleaseId, setRefreshingReleaseId] = useState<string | null>(
       null,
     );
@@ -383,20 +535,89 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
       }
     };
 
+    const filteredLeaderboard = useMemo(() => {
+      const q = leaderboardQuery.trim().toLowerCase();
+      return boardSync.leaderboard.filter((ch) => {
+        if (creatorFilter === 'music') {
+          const ct = ch.creatorType || 'artist';
+          if (ct !== 'artist' && ct !== 'label') return false;
+        } else if (creatorFilter === 'streamer') {
+          if (ch.creatorType !== 'streamer') return false;
+        } else if (creatorFilter === 'vlogger') {
+          if (ch.creatorType !== 'vlogger' && ch.creatorType !== 'entertainment')
+            return false;
+        } else if (creatorFilter === 'podcast') {
+          if (ch.creatorType !== 'podcast') return false;
+        }
+        if (q) {
+          const hay = `${ch.name} ${ch.handle} ${ch.category}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }, [boardSync.leaderboard, creatorFilter, leaderboardQuery]);
+
+    const visibleLeaderboard = useMemo(() => {
+      if (leaderboardQuery.trim()) return filteredLeaderboard;
+      return filteredLeaderboard.slice(0, leaderboardLimit);
+    }, [filteredLeaderboard, leaderboardLimit, leaderboardQuery]);
+
+    const draftFourBarBlocks = useMemo(
+      () => sliceLyricsIntoFourBarBlocks(lyricsDraft),
+      [lyricsDraft],
+    );
+
+    const activeDraftFourBarText = useMemo(() => {
+      if (lyricBarFocusDraft.trim()) return lyricBarFocusDraft.trim();
+      return resolveActiveFourBarFocus(lyricsDraft, lyricBarPresetDraft);
+    }, [lyricBarFocusDraft, lyricsDraft, lyricBarPresetDraft]);
+
+    const selectedTrackFourBarBlocks = useMemo(
+      () => sliceLyricsIntoFourBarBlocks(selectedRelease?.lyrics),
+      [selectedRelease?.lyrics],
+    );
+
+    const activeEpTrack = useMemo(() => {
+      const tracks = selectedRelease?.tracks || [];
+      if (!tracks.length) return null;
+      return tracks.find((t) => t.id === selectedEpTrackId) || tracks[0];
+    }, [selectedRelease?.tracks, selectedEpTrackId]);
+
+    const activeEpTrackFourBarBlocks = useMemo(
+      () => sliceLyricsIntoFourBarBlocks(activeEpTrack?.lyrics),
+      [activeEpTrack?.lyrics],
+    );
+
+    const getLeaderboardKey = useCallback(
+      (item: ShowbizYoutubeChannelEntry) => item.id,
+      [],
+    );
+    const estimateLeaderboardRowHeight = useCallback(() => 64, []);
+    const renderLeaderboardRow = useCallback(
+      (item: ShowbizYoutubeChannelEntry) => <YoutubeLeaderboardRow ch={item} />,
+      [],
+    );
+
     const handleRefreshYoutubeLeaderboard = () => {
       const synced = syncYoutubeSubLeaderboard(state, phone, {
         nudgeRivals: true,
+        forceRebuildRegion: true,
       });
       onUpdatePhone((prev) => ({
         ...prev,
+        activeRegion: synced.region,
         creatorStats: synced.creatorStats,
         youtubeSubLeaderboard: synced.leaderboard,
         lastYoutubeBoardUpdatedAt: synced.updatedAt,
       }));
+      const cleanNote =
+        synced.removedForeignCount > 0
+          ? ` · Đã lọc ${synced.removedForeignCount} kênh ngoại lai`
+          : '';
       onShowBanner?.(
-        synced.mainRankInTop20
-          ? `Đã đồng bộ BXH 20 kênh Sub YouTube · ${mc.name} đang giữ hạng #${synced.mainRankInTop20}/20.`
-          : `Đã đồng bộ BXH 20 kênh Sub YouTube · Cần thêm ${formatCompactMediaCount(synced.subsNeededForNextRank)} sub để lọt Top 20.`,
+        synced.mainRankInTop100
+          ? `Đã tái cấu trúc BXH YouTube 1–100 (${regionMeta.shortLabel})${cleanNote} · ${mc.name} giữ hạng #${synced.mainRankInTop100}/100.`
+          : `Đã tái cấu trúc BXH YouTube 1–100 (${regionMeta.shortLabel})${cleanNote} · ${mc.name}: ${synced.mainMilestone.badgeLabel} (${formatCompactMediaCount(synced.creatorStats.youtubeSubscribers)} sub).`,
         'info',
       );
     };
@@ -471,6 +692,11 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
           : makeShowbizHandle(cleanArtist);
 
         const now = Date.now();
+        const cleanLyrics = lyricsDraft.trim();
+        const resolvedFocusText =
+          lyricBarFocusDraft.trim() ||
+          resolveActiveFourBarFocus(cleanLyrics, lyricBarPresetDraft);
+
         const baseRelease: ShowbizMusicRelease = {
           id: `sb_rel_${now}_${Math.random().toString(36).slice(2, 6)}`,
           title: cleanTitle,
@@ -479,6 +705,10 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
           artistName: cleanArtist,
           artistHandle: cleanHandle,
           description: descDraft.trim(),
+          ...(cleanLyrics ? { lyrics: cleanLyrics } : {}),
+          lyricBarPresetId: lyricBarPresetDraft,
+          ...(resolvedFocusText ? { lyricBarFocusText: resolvedFocusText } : {}),
+          distributedPlatforms: ['youtube'],
           ...(coverAvatarDraft ? { coverAvatarData: coverAvatarDraft } : {}),
           ...(coverPromptDraft.trim()
             ? { coverPrompt: coverPromptDraft.trim() }
@@ -598,6 +828,9 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
         setSelectedReleaseId(finalizedRelease.id);
         setTitleDraft('');
         setDescDraft('');
+        setLyricsDraft('');
+        setLyricBarFocusDraft('');
+        setLyricBarPresetDraft('hook_4');
         setCoverAvatarDraft(undefined);
         setCoverPromptDraft('');
         setSubTab('my_music');
@@ -1036,12 +1269,12 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
             >
               <div className="flex items-center gap-1 text-[10px] font-medium text-amber-200/90">
                 <Trophy className="h-2.5 w-2.5 text-amber-300" />
-                <span className="truncate">BXH 20 Sub</span>
+                <span className="truncate">BXH 100 Sub</span>
               </div>
               <div className="mt-0.5 truncate text-xs font-bold text-amber-100 tabular-nums">
-                {boardSync.mainRankInTop20
-                  ? `Hạng #${boardSync.mainRankInTop20}/20`
-                  : 'Chưa vào Top 20'}
+                {boardSync.mainRankInTop100
+                  ? `Hạng #${boardSync.mainRankInTop100}/100`
+                  : boardSync.mainMilestone.badgeLabel}
               </div>
             </button>
           </div>
@@ -1058,9 +1291,9 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                 },
                 {
                   id: 'leaderboard' as const,
-                  label: 'BXH 20 Sub',
+                  label: 'BXH 1–100',
                   icon: Trophy,
-                  count: 20,
+                  count: 100,
                 },
                 {
                   id: 'upload' as const,
@@ -1267,16 +1500,20 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
           </div>
         )}
 
-        {/* SUB-TAB 2: BXH SUB YOUTUBE (20 KÊNH LEO THÁP) */}
+        {/* SUB-TAB 2: BXH SUB YOUTUBE 1–100 THEO MÔI TRƯỜNG & CHỐNG ƯU TIÊN MAIN */}
         {subTab === 'leaderboard' && (
           <div className="space-y-2.5">
-            {/* Main Progress Card */}
+            {/* Main Status & Anti-Privilege Progress Card */}
             <div className="rounded-2xl border border-amber-400/20 bg-gradient-to-br from-[#131d33] via-[#101829] to-[#1a1328] p-3.5">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-amber-300">
                     <Trophy className="h-3.5 w-3.5 shrink-0" />
-                    <span>BXH Sub YouTube · Tháp 20 Kênh Leo Hạng</span>
+                    <span>BXH YouTube 1–100</span>
+                    <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 ring-1 ring-sky-400/25">
+                      <Globe2 className="h-2.5 w-2.5" />
+                      {regionMeta.shortLabel}
+                    </span>
                   </div>
                   <h4 className="mt-1 truncate text-sm font-bold text-white">
                     {mc.name}{' '}
@@ -1297,28 +1534,56 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                 </div>
 
                 <div className="rounded-xl bg-black/35 px-2.5 py-1.5 text-right ring-1 ring-white/[0.08]">
-                  <div className="text-[10px] text-slate-400">Thứ hạng</div>
+                  <div className="text-[10px] text-slate-400">
+                    {boardSync.mainRankInTop100 ? 'Vị trí thực tế' : 'Trạng thái cột mốc'}
+                  </div>
                   <div className="text-sm font-extrabold text-amber-200 tabular-nums">
-                    {boardSync.mainRankInTop20
-                      ? `#${boardSync.mainRankInTop20} / 20`
-                      : 'Ngoài Top 20'}
+                    {boardSync.mainRankInTop100
+                      ? `#${boardSync.mainRankInTop100} / 100`
+                      : boardSync.mainMilestone.badgeLabel}
                   </div>
                 </div>
               </div>
 
-              {/* Next Rung Progress */}
-              {boardSync.nextTargetChannel ? (
+              {/* Next Rung / Million-Sub Milestone Progress */}
+              {!boardSync.mainRankInTop100 && !boardSync.mainMilestone.reachedMillionSubs ? (
                 <div className="mt-3 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="truncate text-slate-300">
-                      Mục tiêu kế tiếp:{' '}
+                      Cột mốc:{' '}
+                      <strong className="text-amber-200">
+                        Mục tiêu triệu sub (1.000.000 sub)
+                      </strong>{' '}
+                      <span className="text-slate-400 tabular-nums">
+                        · Ngưỡng #100: {formatCompactMediaCount(boardSync.youtubeTop100CutoffSubs)}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-semibold text-amber-200 tabular-nums">
+                      Còn thiếu {formatCompactMediaCount(boardSync.mainMilestone.remainingSubs)}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-400 transition-all"
+                      style={{ width: `${boardSync.mainMilestone.progressPct}%` }}
+                    />
+                  </div>
+                </div>
+              ) : boardSync.nextTargetChannel ? (
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="truncate text-slate-300">
+                      {boardSync.mainRankInTop100 ? 'Mục tiêu vượt kế tiếp: ' : 'Ngưỡng lọt Top 100: '}
                       <strong className="text-white">
                         #{boardSync.nextTargetChannel.rank}{' '}
                         {boardSync.nextTargetChannel.name}
-                      </strong>
+                      </strong>{' '}
+                      <span className="text-slate-400 tabular-nums">
+                        ({formatCompactMediaCount(boardSync.nextTargetChannel.subscribers)} sub)
+                      </span>
                     </span>
                     <span className="shrink-0 font-semibold text-amber-200 tabular-nums">
-                      Thiếu {formatCompactMediaCount(boardSync.subsNeededForNextRank)} sub
+                      Còn thiếu {formatCompactMediaCount(boardSync.subsNeededForNextRank)}
                     </span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
@@ -1326,7 +1591,7 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                       className="h-full rounded-full bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-400 transition-all"
                       style={{
                         width: `${Math.max(
-                          4,
+                          2,
                           Math.min(
                             100,
                             Math.round(
@@ -1343,7 +1608,7 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
               ) : (
                 <div className="mt-2.5 flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
                   <Crown className="h-4 w-4 text-amber-300" />
-                  <span>Đã chạm đỉnh #1 BXH Sub YouTube toàn tháp!</span>
+                  <span>Đã chạm đỉnh #1 BXH YouTube 1–100!</span>
                 </div>
               )}
 
@@ -1354,7 +1619,7 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white/[0.08] px-3 text-[11.5px] font-semibold text-slate-100 ring-1 ring-inset ring-white/[0.12] hover:bg-white/[0.14] whitespace-nowrap"
                 >
                   <TrendingUp className="h-3.5 w-3.5 text-emerald-300" />
-                  <span>Cập nhật BXH</span>
+                  <span>Làm sạch &amp; tái cấu trúc BXH</span>
                 </button>
                 <button
                   type="button"
@@ -1375,114 +1640,160 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
               </div>
             </div>
 
-            {/* 20-Channel Ladder List */}
-            <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#101829]">
-              <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-2 text-[11px] font-semibold text-slate-400">
-                <span>Top 20 Kênh YouTube (Phân tầng leo tháp)</span>
-                <span>Sub YT / Follow IG</span>
-              </div>
-              <div className="divide-y divide-white/[0.05]">
-                {boardSync.leaderboard.map((ch) => {
-                  const rankDelta =
-                    typeof ch.prevRank === 'number'
-                      ? ch.prevRank - ch.rank
-                      : 0;
-                  const rankBadgeClass =
-                    ch.rank === 1
-                      ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/40'
-                      : ch.rank === 2
-                        ? 'bg-slate-200/15 text-slate-100 ring-1 ring-slate-300/35'
-                        : ch.rank === 3
-                          ? 'bg-orange-400/20 text-orange-200 ring-1 ring-orange-400/35'
-                          : 'bg-white/[0.05] text-slate-300';
-
-                  return (
+            {/* Rising Story NPCs / Artists below Top 100 cutoff — shown as "Mục tiêu triệu sub" instead of fake rank */}
+            {boardSync.unrankedStoryChannels.length > 0 && (
+              <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-[#101829]/90 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-200">
+                    Nhân vật truyện chưa vào Top 100 ({boardSync.unrankedStoryChannels.length})
+                  </span>
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 ring-1 ring-amber-400/25">
+                    Không gán hạng ảo
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {boardSync.unrankedStoryChannels.slice(0, 6).map((ch) => (
                     <div
                       key={ch.id}
-                      className={`flex items-center gap-2.5 px-3 py-2.5 ${
-                        ch.isMain
-                          ? 'bg-rose-500/14 ring-1 ring-inset ring-rose-400/35'
-                          : ch.isStoryNpc
-                            ? 'bg-emerald-500/[0.05]'
-                            : ''
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#090f1d] px-2.5 py-2 ring-1 ring-white/[0.06]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11.5px] font-bold text-slate-100">
+                          {ch.name}
+                        </div>
+                        <div className="truncate text-[10px] text-slate-400">
+                          {formatCompactMediaCount(ch.subscribers)} sub · {ch.category}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-lg bg-amber-500/14 px-2 py-0.5 text-[10px] font-bold text-amber-200 ring-1 ring-amber-400/30 whitespace-nowrap">
+                        {ch.milestone.badgeLabel}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Category Filters, Search & Collapse/Expand Controls */}
+            <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-[#101829] p-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="relative min-w-[140px] flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={leaderboardQuery}
+                    onChange={(e) => setLeaderboardQuery(e.target.value)}
+                    placeholder="Tìm kênh, streamer, hãng đĩa..."
+                    className="min-h-[34px] w-full rounded-xl bg-[#090f1d] pr-2.5 pl-8 text-[11.5px] text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.09] focus:outline-none focus:ring-rose-400/45"
+                  />
+                </div>
+                <div className="inline-flex rounded-xl bg-[#090f1d] p-0.5 ring-1 ring-inset ring-white/[0.08]">
+                  {([10, 25, 100] as const).map((lim) => (
+                    <button
+                      key={lim}
+                      type="button"
+                      onClick={() => setLeaderboardLimit(lim)}
+                      className={`min-h-[30px] rounded-lg px-2 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                        leaderboardLimit === lim
+                          ? 'bg-rose-500/25 text-rose-100'
+                          : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      <div
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-extrabold tabular-nums ${rankBadgeClass}`}
-                      >
-                        {ch.rank}
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1">
-                          <span
-                            className={`truncate text-xs font-bold ${
-                              ch.isMain ? 'text-rose-100' : 'text-slate-100'
-                            }`}
-                          >
-                            {ch.name}
-                          </span>
-                          {ch.verified && (
-                            <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                          )}
-                          {ch.isMain && (
-                            <span className="shrink-0 text-[10px] font-bold text-rose-300">
-                              · Bạn
-                            </span>
-                          )}
-                          {ch.isStoryNpc && !ch.isMain && (
-                            <span className="shrink-0 text-[10px] font-semibold text-emerald-300">
-                              · Trong truyện
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-slate-400">
-                          <span className="truncate">{ch.category}</span>
-                          {ch.tierLabel && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-slate-300/85">
-                                {ch.tierLabel}
-                              </span>
-                            </>
-                          )}
-                          {rankDelta !== 0 && (
-                            <span
-                              className={`inline-flex items-center font-semibold tabular-nums ${
-                                rankDelta > 0
-                                  ? 'text-emerald-300'
-                                  : 'text-rose-300'
-                              }`}
-                            >
-                              {rankDelta > 0 ? (
-                                <ArrowUpRight className="h-3 w-3" />
-                              ) : (
-                                <ArrowDownRight className="h-3 w-3" />
-                              )}
-                              {Math.abs(rankDelta)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="shrink-0 text-right tabular-nums">
-                        <div className="text-xs font-bold text-white">
-                          {formatCompactMediaCount(ch.subscribers)}{' '}
-                          <span className="text-[10px] font-normal text-rose-300">
-                            sub
-                          </span>
-                        </div>
-                        {typeof ch.instaFollowers === 'number' &&
-                          ch.instaFollowers > 0 && (
-                            <div className="text-[10px] text-slate-400">
-                              IG {formatCompactMediaCount(ch.instaFollowers)}
-                            </div>
-                          )}
-                      </div>
-                    </div>
-                  );
-                })}
+                      {lim === 100 ? 'Đủ 100' : `Top ${lim}`}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
+                {(
+                  [
+                    { id: 'all', label: 'Tất cả (100)' },
+                    { id: 'music', label: 'Âm nhạc / Hãng đĩa' },
+                    { id: 'streamer', label: 'Streamer' },
+                    { id: 'vlogger', label: 'Vlogger & Giải trí' },
+                    { id: 'podcast', label: 'Podcast / Media' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCreatorFilter(cat.id)}
+                    className={`min-h-[30px] shrink-0 rounded-lg px-2.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                      creatorFilter === cat.id
+                        ? 'bg-white/[0.14] text-white'
+                        : 'bg-white/[0.04] text-slate-400 hover:bg-white/[0.08] hover:text-slate-200'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 1–100 Virtualized Collapsible Leaderboard */}
+            <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#101829]">
+              <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-2 text-[11px] font-semibold text-slate-400">
+                <span>
+                  BXH YouTube · {regionMeta.shortLabel} ({visibleLeaderboard.length}/{filteredLeaderboard.length})
+                </span>
+                <span>Sub YT / Follow IG</span>
+              </div>
+
+              {visibleLeaderboard.length === 0 ? (
+                <div className="p-5 text-center text-xs text-slate-400">
+                  Không có kênh nào khớp bộ lọc hiện tại.
+                </div>
+              ) : visibleLeaderboard.length <= 15 ? (
+                <div>
+                  {visibleLeaderboard.map((ch) => (
+                    <YoutubeLeaderboardRow key={ch.id} ch={ch} />
+                  ))}
+                </div>
+              ) : (
+                <VirtualList
+                  items={visibleLeaderboard}
+                  getItemKey={getLeaderboardKey}
+                  estimateItemHeight={estimateLeaderboardRowHeight}
+                  renderItem={renderLeaderboardRow}
+                  scrollMode="container"
+                  gap={0}
+                  overscanPx={260}
+                  fallbackViewportHeight={420}
+                  className="max-h-[440px] overflow-y-auto"
+                  ariaLabel="BXH YouTube 1 đến 100"
+                />
+              )}
+
+              {!leaderboardQuery.trim() && filteredLeaderboard.length > 10 && (
+                <div className="border-t border-white/[0.06] bg-[#0b1220] p-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLeaderboardLimit((prev) =>
+                        prev === 10 ? 25 : prev === 25 ? 100 : 10,
+                      )
+                    }
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white/[0.06] px-3.5 text-[11.5px] font-semibold text-slate-200 ring-1 ring-inset ring-white/[0.1] hover:bg-white/[0.12]"
+                  >
+                    {leaderboardLimit < 100 ? (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                        <span>
+                          {leaderboardLimit === 10
+                            ? `Mở rộng Top 25 (hiện ${filteredLeaderboard.length} kênh)`
+                            : `Mở rộng đầy đủ 1–${filteredLeaderboard.length}`}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronUp className="h-3.5 w-3.5" />
+                        <span>Thu gọn về Top 10</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1603,17 +1914,109 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
 
             <label className="block space-y-1">
               <span className="text-[11px] font-semibold text-slate-300">
-                Mô tả / Lời nổi bật / Concept bài hát
+                Mô tả / Concept bài hát
               </span>
               <textarea
-                rows={3}
+                rows={2}
                 value={descDraft}
                 onChange={(e) => setDescDraft(e.target.value)}
                 maxLength={800}
-                placeholder="Nhập vài câu lyrics, cảm hứng sáng tác, không khí MV hoặc câu chuyện đằng sau bản thu..."
+                placeholder="Cảm hứng sáng tác, không khí MV, câu chuyện đằng sau bản thu..."
                 className="w-full rounded-xl bg-[#090f1d] p-3 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-rose-400/50"
               />
             </label>
+
+            {/* Full Lyrics & 4-Bar Listening Presets */}
+            <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#0a1120] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                  <FileText className="h-3.5 w-3.5 text-rose-300" />
+                  <span>Full Lyrics &amp; Preset 4 Bar nghe thử</span>
+                </span>
+                <span className="text-[10px] text-slate-400 tabular-nums">
+                  {lyricsDraft.trim() ? `${lyricsDraft.trim().split(/\r?\n/).filter(Boolean).length} dòng` : 'Bình luận bám sát lời'}
+                </span>
+              </div>
+
+              <textarea
+                rows={6}
+                value={lyricsDraft}
+                onChange={(e) => setLyricsDraft(e.target.value)}
+                maxLength={5000}
+                placeholder={`Dán hoặc viết toàn bộ lời bài hát (Full Lyrics) tại đây...\nVD:\n[Verse 1]\nNeon reflections on the Pacific Coast Highway\nMidnight static humming through the studio door\n...\n[Hook]\n...`}
+                className="w-full rounded-xl bg-[#070c17] p-3 font-mono text-[11.5px] leading-relaxed text-slate-100 placeholder:text-slate-500 ring-1 ring-inset ring-white/[0.1] focus:outline-none focus:ring-rose-400/50"
+              />
+
+              <div className="space-y-1.5">
+                <div className="text-[10.5px] font-semibold text-slate-300">
+                  Chọn đoạn 4 bar trọng tâm để khán giả nghe thử &amp; bình luận:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {SHOWBIZ_LYRIC_BAR_PRESETS.map((preset) => {
+                    const active = lyricBarPresetDraft === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setLyricBarPresetDraft(preset.id);
+                          setLyricBarFocusDraft('');
+                        }}
+                        className={`min-h-[30px] rounded-lg px-2.5 text-[10.5px] font-semibold ring-1 ring-inset transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-rose-500/24 text-rose-100 ring-rose-400/45'
+                            : 'bg-white/[0.04] text-slate-300 ring-white/[0.08] hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        {preset.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {draftFourBarBlocks.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[10px] text-slate-400">
+                      Hoặc chạm trực tiếp 1 cụm 4 bar tự tách từ Full Lyrics:
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {draftFourBarBlocks.slice(0, 8).map((blk) => {
+                        const selected =
+                          activeDraftFourBarText === blk.text;
+                        return (
+                          <button
+                            key={blk.index}
+                            type="button"
+                            onClick={() => {
+                              setLyricBarPresetDraft(blk.presetId);
+                              setLyricBarFocusDraft(blk.text);
+                            }}
+                            className={`rounded-lg px-2 py-1 text-[10px] font-semibold ring-1 ring-inset transition-colors ${
+                              selected
+                                ? 'bg-sky-500/22 text-sky-100 ring-sky-400/40'
+                                : 'bg-white/[0.04] text-slate-300 ring-white/[0.08] hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            {blk.label} ({blk.lines.length} dòng)
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {activeDraftFourBarText && (
+                  <div className="rounded-lg bg-rose-500/[0.08] p-2.5 text-[11px] leading-relaxed text-rose-100/95 ring-1 ring-inset ring-rose-400/25">
+                    <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-300">
+                      Đoạn 4 bar đang phát thử
+                    </div>
+                    <pre className="whitespace-pre-wrap font-sans">
+                      {activeDraftFourBarText}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            </div>
 
             {/* Dedicated Small Cover Avatar Section */}
             <div className="rounded-xl border border-white/[0.08] bg-[#0a1120] p-3 space-y-2.5">
@@ -1855,6 +2258,262 @@ export const ShowbizVideoMusicApp: React.FC<ShowbizVideoMusicAppProps> =
                       <p className="rounded-xl bg-[#0a1120] p-2.5 text-xs leading-relaxed text-slate-300 ring-1 ring-white/[0.06]">
                         {selectedRelease.description}
                       </p>
+                    )}
+
+                    {/* EP / Mini Album Multi-Track Viewer OR Single Track Lyrics & 4-Bar Viewer */}
+                    {selectedRelease.tracks && selectedRelease.tracks.length > 0 ? (
+                      <div className="space-y-2.5 rounded-xl border border-indigo-400/25 bg-[#0a1120] p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-indigo-200">
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>
+                              Tracklist EP ({selectedRelease.tracks.length} ca khúc)
+                            </span>
+                          </span>
+                          {activeEpTrack?.lyrics && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowFullLyricsDetail((v) => !v)
+                              }
+                              className="text-[10.5px] font-semibold text-sky-300 hover:text-sky-200"
+                            >
+                              {showFullLyricsDetail
+                                ? 'Thu gọn Full Lyrics'
+                                : 'Xem Full Lyrics'}
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Clickable Track Selector Pills */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectedRelease.tracks.map((tr) => {
+                            const isCur = activeEpTrack?.id === tr.id;
+                            return (
+                              <button
+                                key={tr.id}
+                                type="button"
+                                onClick={() => setSelectedEpTrackId(tr.id)}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold ring-1 ring-inset transition-colors ${
+                                  isCur
+                                    ? 'bg-indigo-500/28 text-indigo-100 ring-indigo-400/45'
+                                    : 'bg-white/[0.04] text-slate-300 ring-white/[0.08] hover:bg-white/[0.08]'
+                                }`}
+                              >
+                                <span className="text-indigo-300 tabular-nums">
+                                  #{String(tr.trackNumber).padStart(2, '0')}
+                                </span>
+                                <span className="max-w-[140px] truncate">
+                                  {tr.title}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {activeEpTrack && (
+                          <div className="space-y-2 rounded-lg border border-white/[0.06] bg-[#070c17] p-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-white">
+                                  #{String(activeEpTrack.trackNumber).padStart(2, '0')}{' '}
+                                  {activeEpTrack.title}
+                                  {activeEpTrack.featuredArtist && (
+                                    <span className="ml-1.5 font-normal text-fuchsia-300">
+                                      (feat. {activeEpTrack.featuredArtist})
+                                    </span>
+                                  )}
+                                </div>
+                                {activeEpTrack.description && (
+                                  <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-400">
+                                    {activeEpTrack.description}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="shrink-0 rounded bg-indigo-500/18 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-200">
+                                {SHOWBIZ_LYRIC_BAR_PRESETS.find(
+                                  (p) => p.id === activeEpTrack.lyricBarPresetId,
+                                )?.shortLabel || 'Hook (4 Bar)'}
+                              </span>
+                            </div>
+
+                            {activeEpTrackFourBarBlocks.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {activeEpTrackFourBarBlocks
+                                  .slice(0, 8)
+                                  .map((blk) => {
+                                    const activeFocus =
+                                      (activeEpTrack.lyricBarFocusText || '').trim() ||
+                                      resolveActiveFourBarFocus(
+                                        activeEpTrack.lyrics,
+                                        activeEpTrack.lyricBarPresetId,
+                                      );
+                                    const isCurrent = activeFocus === blk.text;
+                                    return (
+                                      <button
+                                        key={blk.index}
+                                        type="button"
+                                        onClick={() => {
+                                          onUpdatePhone((prev) => ({
+                                            ...prev,
+                                            musicReleases: (
+                                              prev.musicReleases || []
+                                            ).map((r) =>
+                                              r.id === selectedRelease.id
+                                                ? {
+                                                    ...r,
+                                                    tracks: (r.tracks || []).map(
+                                                      (t) =>
+                                                        t.id === activeEpTrack.id
+                                                          ? {
+                                                              ...t,
+                                                              lyricBarPresetId:
+                                                                blk.presetId,
+                                                              lyricBarFocusText:
+                                                                blk.text,
+                                                            }
+                                                          : t,
+                                                    ),
+                                                  }
+                                                : r,
+                                            ),
+                                          }));
+                                        }}
+                                        className={`rounded-lg px-2 py-1 text-[10px] font-semibold ring-1 ring-inset transition-colors ${
+                                          isCurrent
+                                            ? 'bg-rose-500/24 text-rose-100 ring-rose-400/45'
+                                            : 'bg-white/[0.04] text-slate-300 ring-white/[0.08] hover:bg-white/[0.08]'
+                                        }`}
+                                      >
+                                        {blk.label}
+                                      </button>
+                                    );
+                                  })}
+                              </div>
+                            )}
+
+                            {((activeEpTrack.lyricBarFocusText || '').trim() ||
+                              resolveActiveFourBarFocus(
+                                activeEpTrack.lyrics,
+                                activeEpTrack.lyricBarPresetId,
+                              )) && (
+                              <div className="rounded-lg bg-rose-500/[0.08] p-2.5 text-[11px] leading-relaxed text-rose-100 ring-1 ring-inset ring-rose-400/25">
+                                <pre className="whitespace-pre-wrap font-sans">
+                                  {(activeEpTrack.lyricBarFocusText || '').trim() ||
+                                    resolveActiveFourBarFocus(
+                                      activeEpTrack.lyrics,
+                                      activeEpTrack.lyricBarPresetId,
+                                    )}
+                                </pre>
+                              </div>
+                            )}
+
+                            {showFullLyricsDetail && activeEpTrack.lyrics && (
+                              <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[#050911] p-2.5 font-sans text-[11px] leading-relaxed text-slate-300 ring-1 ring-white/[0.06]">
+                                {activeEpTrack.lyrics}
+                              </pre>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      (selectedRelease.lyrics ||
+                        selectedRelease.lyricBarFocusText) && (
+                        <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#0a1120] p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-rose-200">
+                              <FileText className="h-3.5 w-3.5" />
+                              <span>
+                                Lời bài hát &amp; 4 Bar nghe thử (
+                                {SHOWBIZ_LYRIC_BAR_PRESETS.find(
+                                  (p) => p.id === selectedRelease.lyricBarPresetId,
+                                )?.shortLabel || 'Hook'}
+                                )
+                              </span>
+                            </span>
+                            {selectedRelease.lyrics && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShowFullLyricsDetail((v) => !v)
+                                }
+                                className="text-[10.5px] font-semibold text-sky-300 hover:text-sky-200"
+                              >
+                                {showFullLyricsDetail
+                                  ? 'Thu gọn Full Lyrics'
+                                  : 'Xem Full Lyrics'}
+                              </button>
+                            )}
+                          </div>
+
+                          {selectedTrackFourBarBlocks.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {selectedTrackFourBarBlocks
+                                .slice(0, 8)
+                                .map((blk) => {
+                                  const activeFocus =
+                                    (selectedRelease.lyricBarFocusText || '').trim() ||
+                                    resolveActiveFourBarFocus(
+                                      selectedRelease.lyrics,
+                                      selectedRelease.lyricBarPresetId,
+                                    );
+                                  const isCurrent = activeFocus === blk.text;
+                                  return (
+                                    <button
+                                      key={blk.index}
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdatePhone((prev) => ({
+                                          ...prev,
+                                          musicReleases: (
+                                            prev.musicReleases || []
+                                          ).map((r) =>
+                                            r.id === selectedRelease.id
+                                              ? {
+                                                  ...r,
+                                                  lyricBarPresetId: blk.presetId,
+                                                  lyricBarFocusText: blk.text,
+                                                }
+                                              : r,
+                                          ),
+                                        }));
+                                      }}
+                                      className={`rounded-lg px-2 py-1 text-[10px] font-semibold ring-1 ring-inset transition-colors ${
+                                        isCurrent
+                                          ? 'bg-rose-500/24 text-rose-100 ring-rose-400/45'
+                                          : 'bg-white/[0.04] text-slate-300 ring-white/[0.08] hover:bg-white/[0.08]'
+                                      }`}
+                                    >
+                                      {blk.label}
+                                    </button>
+                                  );
+                                })}
+                            </div>
+                          )}
+
+                          {((selectedRelease.lyricBarFocusText || '').trim() ||
+                            resolveActiveFourBarFocus(
+                              selectedRelease.lyrics,
+                              selectedRelease.lyricBarPresetId,
+                            )) && (
+                            <div className="rounded-lg bg-rose-500/[0.08] p-2.5 text-[11px] leading-relaxed text-rose-100 ring-1 ring-inset ring-rose-400/25">
+                              <pre className="whitespace-pre-wrap font-sans">
+                                {(selectedRelease.lyricBarFocusText || '').trim() ||
+                                  resolveActiveFourBarFocus(
+                                    selectedRelease.lyrics,
+                                    selectedRelease.lyricBarPresetId,
+                                  )}
+                              </pre>
+                            </div>
+                          )}
+
+                          {showFullLyricsDetail && selectedRelease.lyrics && (
+                            <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[#070c17] p-2.5 font-sans text-[11px] leading-relaxed text-slate-300 ring-1 ring-white/[0.06]">
+                              {selectedRelease.lyrics}
+                            </pre>
+                          )}
+                        </div>
+                      )
                     )}
 
                     {selectedRelease.fanBuzzSummary && (

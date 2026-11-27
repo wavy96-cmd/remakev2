@@ -159,6 +159,7 @@ import {
   extractMemoryKeywords,
   sanitizeEntityList,
 } from './longTermMemory';
+import { buildShowbizPovContextBlock } from './showbizPovContext';
 import { isLegacyPoisonedImagePromptTemplate } from './embeddedPresets';
 import {
   appendNoTextVisualConstraint,
@@ -2021,6 +2022,14 @@ export function buildMessagesPayload(
     role: 'system',
     content: buildMainSwitchNarrativeControlBlock(mainSwitchCtx),
   });
+
+  const showbizPovBlock = buildShowbizPovContextBlock(state, turnIndex, {
+    mainSwitchCtx,
+    sceneNpcNames: isolationCtx.sceneNpcNames,
+  });
+  if (showbizPovBlock) {
+    msgs.push({ role: 'system', content: showbizPovBlock });
+  }
 
   const storyBeatBlock = detectAutoStoryBeatBlock(
     state,

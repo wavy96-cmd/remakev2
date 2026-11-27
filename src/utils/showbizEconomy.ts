@@ -25,10 +25,21 @@ import {
   normalizeRealEstateList,
 } from './characterPreset';
 import {
+  formatCompactCountDot,
+  formatNumberDot,
+  formatUsdStandard,
+} from './currencyFormat';
+import {
   getShowbizMcProfile,
   isShowbizDramaPost,
   sanitizeModernShowbizContextText,
 } from './showbizPhone';
+import {
+  buildRegionMusicChartTop100,
+  getShowbizRegionMeta,
+  isForeignCreatorForRegion,
+  resolveShowbizRegion,
+} from './showbizRegionEngine';
 
 export interface ShowbizWallpaperThemeMeta {
   id: ShowbizWallpaperThemeId;
@@ -312,26 +323,11 @@ export function resolveShowbizWallpaper(
 // FORMATTING HELPERS
 // ============================================================================
 
-export function formatUsd(amount: number, opts?: { compact?: boolean; signed?: boolean }): string {
-  const n = Number.isFinite(amount) ? amount : 0;
-  const abs = Math.abs(n);
-  const sign = n < 0 ? '-' : opts?.signed && n > 0 ? '+' : '';
-  if (opts?.compact) {
-    if (abs >= 1_000_000_000) {
-      return `${sign}$${(abs / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
-    }
-    if (abs >= 1_000_000) {
-      return `${sign}$${(abs / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
-    }
-    if (abs >= 10_000) {
-      return `${sign}$${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-    }
-  }
-  const decimals = abs >= 100 || Number.isInteger(abs) ? (abs >= 1000 ? 0 : 2) : abs >= 1 ? 2 : 4;
-  return `${sign}$${abs.toLocaleString('en-US', {
-    minimumFractionDigits: decimals === 0 ? 0 : 2,
-    maximumFractionDigits: decimals,
-  })}`;
+export function formatUsd(
+  amount: number,
+  opts?: { compact?: boolean; signed?: boolean },
+): string {
+  return formatUsdStandard(amount, opts);
 }
 
 export function formatVndApprox(usd: number): string {
@@ -339,17 +335,17 @@ export function formatVndApprox(usd: number): string {
   const abs = Math.abs(vnd);
   const sign = vnd < 0 ? '-' : '';
   if (abs >= 1_000_000_000) {
-    return `${sign}${(abs / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')} tỷ ₫`;
+    return `${sign}${formatNumberDot(abs / 1_000_000_000, { maxDecimals: 2 })} tỷ ₫`;
   }
   if (abs >= 1_000_000) {
-    return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')} triệu ₫`;
+    return `${sign}${formatNumberDot(abs / 1_000_000, { maxDecimals: 1 })} triệu ₫`;
   }
-  return `${sign}${abs.toLocaleString('vi-VN')} ₫`;
+  return `${sign}${formatNumberDot(abs, { maxDecimals: 0 })} ₫`;
 }
 
 export function formatSignedPct(pct: number): string {
   const val = Number.isFinite(pct) ? pct : 0;
-  return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`;
+  return `${val > 0 ? '+' : ''}${formatNumberDot(val, { minDecimals: 2, maxDecimals: 2 })}%`;
 }
 
 // ============================================================================
@@ -409,6 +405,12 @@ function isMusicOrShowbizContact(contact: ShowbizPhoneContact): boolean {
   );
 }
 
+/**
+ * Quy tắc chống ưu tiên BXH 1–100:
+ * - TUYỆT ĐỐI KHÔNG tự ý nhét Main vào Billboard Hot 100 hoặc BXH Khu vực nếu Main chưa có sản phẩm đạt đủ mốc stream thực tế!
+ * - Chỉ xét sản phẩm âm nhạc thực sự đã phát hành của Main có lượt stream/view vượt ngưỡng vào Top 100.
+ * - Các NPC nổi tiếng hạng A trong save (follower >= 3.000.000) vẫn có thể cạnh tranh vị trí tương ứng sức hút thật.
+ */
 function buildStoryChartCandidates(
   state: ArkState,
   phone: ShowbizPhoneState,
@@ -418,78 +420,71 @@ function buildStoryChartCandidates(
   title: string;
   contactId?: string;
   score: number;
+  dailyStreams: number;
+  isMc?: boolean;
   storyNote: string;
 }> {
-  const mc = getShowbizMcProfile(state);
   const candidates: Array<{
     key: string;
     artist: string;
     title: string;
     contactId?: string;
     score: number;
+    dailyStreams: number;
+    isMc?: boolean;
     storyNote: string;
   }> = [];
 
-  // Check if MC has posts or music/showbiz role
-  const mcPosts = (phone.posts || []).filter((p) => p.isMc);
-  const mcLikes = mcPosts.reduce((sum, p) => sum + (p.likes || 0), 0);
-  const mcRoleHint = `${mc.role || ''} ${state.player?.role || ''} ${state.world?.setting || ''}`.toLowerCase();
-  const mcLooksShowbiz =
-    /(ca sĩ|idol|rapper|nhạc sĩ|producer|nghệ sĩ|showbiz|studio|âm nhạc|giải trí|ngôi sao|diễn viên)/i.test(
-      mcRoleHint,
-    ) || mcPosts.length > 0;
-
-  if (mcLooksShowbiz && mc.name) {
-    const h = stableHash(`mc_${mc.name}`);
-    const title = STORY_SONG_TITLE_POOL[h % STORY_SONG_TITLE_POOL.length];
-    const score = Math.min(98, 78 + Math.min(16, Math.round(Math.log10(mcLikes + 10) * 3.5)));
-    candidates.push({
-      key: `story_mc_${mc.name.toLowerCase()}`,
-      artist: mc.name,
-      title,
-      score,
-      storyNote:
-        mcPosts.length > 0
-          ? `Hiệu ứng MXH của ${mc.name} (${mcLikes.toLocaleString('vi-VN')} lượt thích)`
-          : `Single nổi bật của ${mc.name}`,
-    });
+  // Chỉ đưa bài nhạc thật của Main vào ứng viên nếu đạt mốc stream ngày thực tế (>= 350.000/ngày)
+  for (const rel of phone.musicReleases || []) {
+    const daily =
+      typeof rel.spotifyDailyStreams === 'number' && rel.spotifyDailyStreams > 0
+        ? rel.spotifyDailyStreams
+        : Math.round((rel.spotifyStreams || rel.viewsCount || 0) * 0.14);
+    if (daily >= 350_000) {
+      const score = Math.min(
+        98,
+        Math.max(38, Math.round(36 + Math.log10(daily / 250_000) * 34)),
+      );
+      candidates.push({
+        key: `mc_rel_${rel.id}`,
+        artist: rel.artistName,
+        title: rel.title,
+        score,
+        dailyStreams: daily,
+        isMc: true,
+        storyNote: `Đạt ${formatCompactCountDot(daily)} stream/ngày thực tế`,
+      });
+    }
   }
 
-  // Pick up to 3 music/showbiz NPCs from the active save
-  const musicContacts = (phone.contacts || [])
-    .filter((c) => c.name && (isMusicOrShowbizContact(c) || (c.followers || 0) >= 300_000))
+  // NPC hạng A thực sự trong save (follower >= 3M)
+  const topNpcs = (phone.contacts || [])
+    .filter(
+      (c) =>
+        c.name &&
+        isMusicOrShowbizContact(c) &&
+        (c.followers || 0) >= 3_000_000,
+    )
     .sort((a, b) => (b.followers || 0) - (a.followers || 0))
     .slice(0, 3);
 
-  musicContacts.forEach((c, idx) => {
-    const npcPosts = (phone.posts || []).filter(
-      (p) => p.authorId === c.id || p.authorName.toLowerCase() === c.name.toLowerCase(),
-    );
-    const totalLikes = npcPosts.reduce((sum, p) => sum + (p.likes || 0), 0);
-    const hasDrama = npcPosts.some((p) => isShowbizDramaPost(p));
-    const followerBoost = c.followers
-      ? Math.min(14, Math.round(Math.log10(c.followers + 10) * 1.9))
-      : 6;
-    const deltaBoost =
-      typeof c.followerDelta === 'number'
-        ? Math.max(-6, Math.min(8, Math.round(c.followerDelta / 15_000)))
-        : 0;
-    const postBoost = Math.min(8, Math.round(Math.log10(totalLikes + 10) * 1.6));
+  topNpcs.forEach((c, idx) => {
+    const followers = c.followers || 3_000_000;
     const h = stableHash(`npc_${c.id}_${c.name}`);
     const title = STORY_SONG_TITLE_POOL[(h + idx + 2) % STORY_SONG_TITLE_POOL.length];
-    const base = 73 + followerBoost + postBoost + deltaBoost - (hasDrama ? 2 : 0);
+    const score = Math.max(
+      45,
+      Math.min(93, Math.round(44 + Math.log10(followers / 1_000_000) * 26)),
+    );
     candidates.push({
       key: `story_npc_${c.id}`,
       artist: c.name,
       title,
       contactId: c.id,
-      score: Math.max(66, Math.min(97, base)),
-      storyNote:
-        c.followerDelta && c.followerDelta > 0
-          ? `Đang tăng mạnh (+${c.followerDelta.toLocaleString('vi-VN')} follower)`
-          : hasDrama
-            ? 'Được tìm kiếm nhiều sau ồn ào MXH'
-            : `Nghệ sĩ trong save · ${c.role || 'Showbiz'}`,
+      score,
+      dailyStreams: Math.round(followers * 0.085),
+      storyNote: `Nghệ sĩ trong save · ${formatCompactCountDot(followers)} follower`,
     });
   });
 
@@ -498,57 +493,59 @@ function buildStoryChartCandidates(
 
 function buildInitialChartBoard(
   board: ShowbizMusicChartBoard,
-  seeds: ReadonlyArray<ChartSeedTrack>,
+  state: ArkState,
+  phone: ShowbizPhoneState,
   storyCandidates: ReturnType<typeof buildStoryChartCandidates>,
 ): ShowbizMusicChartEntry[] {
-  const raw: Array<Omit<ShowbizMusicChartEntry, 'rank' | 'prevRank' | 'peakRank'>> = [
-    ...seeds.map((s) => ({
-      id: s.id,
-      board,
-      weeksOnChart: s.weeks,
-      title: s.title,
-      artist: s.artist,
-      streamsLabel: s.streamsLabel,
-      trendScore: s.baseScore,
-    })),
-    ...storyCandidates.map((sc, idx) => ({
+  const region = resolveShowbizRegion(state, phone);
+  const meta = getShowbizRegionMeta(region);
+  const base100 = buildRegionMusicChartTop100(board, region);
+  const cutoffDaily =
+    board === 'billboard'
+      ? meta.spotifyGlobal100CutoffDaily * 0.55
+      : meta.spotifyRegional100CutoffDaily;
+
+  const qualifiedStory = storyCandidates
+    .filter((sc) => sc.dailyStreams >= cutoffDaily)
+    .map((sc, idx) => ({
       id: `${board}_${sc.key}`,
       board,
-      weeksOnChart: 2 + (idx % 4),
+      rank: 100,
+      prevRank: 100,
+      peakRank: 100,
+      weeksOnChart: 1 + (idx % 3),
       title: sc.title,
       artist: sc.artist,
       isStoryArtist: true,
       ...(sc.contactId ? { contactId: sc.contactId } : {}),
       streamsLabel:
         board === 'billboard'
-          ? `${(18 + (sc.score % 24)).toFixed(1)}M streams`
-          : `${260 + (sc.score % 280)}K ULs`,
-      trendScore: sc.score + (board === 'melon' ? 2 : 0),
+          ? `${formatCompactCountDot(sc.dailyStreams * 7)} streams`
+          : `${formatCompactCountDot(sc.dailyStreams)}/ngày`,
+      trendScore: sc.score,
       storyNote: sc.storyNote,
-    })),
-  ];
+    }));
 
-  // Deduplicate by lowercase artist+title
   const seen = new Set<string>();
-  const unique = raw.filter((item) => {
+  const combined = [...qualifiedStory, ...base100].filter((item) => {
     const k = `${item.artist.toLowerCase()}::${item.title.toLowerCase()}`;
     if (seen.has(k)) return false;
     seen.add(k);
     return true;
   });
 
-  unique.sort((a, b) => b.trendScore - a.trendScore);
+  combined.sort((a, b) => b.trendScore - a.trendScore);
 
-  return unique.slice(0, 14).map((item, idx) => {
+  return combined.slice(0, 100).map((item, idx) => {
     const rank = idx + 1;
     const h = stableHash(`${item.id}_${rank}`);
-    const prevOffset = (h % 5) - 2; // -2..+2
-    const prevRank = Math.max(1, Math.min(20, rank + prevOffset));
+    const prevOffset = (h % 5) - 2;
+    const prevRank = Math.max(1, Math.min(100, rank + prevOffset));
     return {
       ...item,
       rank,
       prevRank,
-      peakRank: Math.min(rank, prevRank),
+      peakRank: Math.min(item.peakRank || rank, rank),
     };
   });
 }
@@ -711,8 +708,8 @@ export function createInitialShowbizEconomyState(
   const mc = getShowbizMcProfile(state);
   const { ticker, companyName } = makeCompanyTicker(mc.name || mc.realName);
   const storyCandidates = buildStoryChartCandidates(state, phone);
-  const billboard = buildInitialChartBoard('billboard', BILLBOARD_REAL_SEEDS, storyCandidates);
-  const melon = buildInitialChartBoard('melon', MELON_REAL_SEEDS, storyCandidates);
+  const billboard = buildInitialChartBoard('billboard', state, phone, storyCandidates);
+  const melon = buildInitialChartBoard('melon', state, phone, storyCandidates);
 
   const storyLinkedStock: ShowbizMarketAsset = (() => {
     const base = 36.5 + (stableHash(companyName) % 48);
@@ -853,53 +850,104 @@ export function ensureShowbizEconomyState(
   phone: ShowbizPhoneState,
 ): ShowbizEconomyState {
   const existing = phone.economy;
+  const region = resolveShowbizRegion(state, phone);
+  const existingBillboard = Array.isArray(existing?.billboard) ? existing.billboard : [];
+  const existingMelon = Array.isArray(existing?.melon) ? existing.melon : [];
+  const existingMarketAssets = Array.isArray(existing?.marketAssets)
+    ? existing.marketAssets
+    : [];
+  const existingHoldings = Array.isArray(existing?.holdings) ? existing.holdings : [];
+  const existingTransactions = Array.isArray(existing?.transactions)
+    ? existing.transactions
+    : [];
+  const existingVentures = Array.isArray(existing?.ventures) ? existing.ventures : [];
+
   if (
     existing &&
-    existing.billboard.length > 0 &&
-    existing.melon.length > 0 &&
-    existing.marketAssets.length > 0
+    existingBillboard.length > 0 &&
+    existingMelon.length > 0 &&
+    existingMarketAssets.length > 0
   ) {
+    const needsChartRestructure = (
+      entries: ShowbizMusicChartEntry[],
+    ): boolean =>
+      entries.length < 100 ||
+      !entries.some((e) => e?.id?.includes(`_${region}_`)) ||
+      entries.some(
+        (e) =>
+          e &&
+          !e.isStoryArtist &&
+          isForeignCreatorForRegion(`${e.artist || ''} ${e.title || ''}`, region),
+      );
+
+    const sanitizedExisting: ShowbizEconomyState = {
+      ...existing,
+      billboard: needsChartRestructure(existingBillboard)
+        ? buildRegionMusicChartTop100('billboard', region)
+        : existingBillboard,
+      melon: needsChartRestructure(existingMelon)
+        ? buildRegionMusicChartTop100('melon', region)
+        : existingMelon,
+      marketAssets: existingMarketAssets,
+      holdings: existingHoldings,
+      transactions: existingTransactions,
+      ventures: existingVentures,
+      personalBalanceUsd: Number.isFinite(existing.personalBalanceUsd)
+        ? existing.personalBalanceUsd
+        : 50_000,
+      companyBalanceUsd: Number.isFinite(existing.companyBalanceUsd)
+        ? existing.companyBalanceUsd
+        : 0,
+      realEstate: Array.isArray(existing.realEstate) ? existing.realEstate : [],
+      garage: Array.isArray(existing.garage) ? existing.garage : [],
+      equipmentCatalog: Array.isArray(existing.equipmentCatalog)
+        ? existing.equipmentCatalog
+        : [],
+    };
+
     if (
       state.player?.assets &&
-      !existing.assetsSeededFromCharacterAt &&
+      !sanitizedExisting.assetsSeededFromCharacterAt &&
       ((state.player.assets.realEstate?.length || 0) > 0 ||
         (state.player.assets.garage?.length || 0) > 0 ||
         (state.player.assets.equipmentCatalog?.length || 0) > 0 ||
         state.player.assets.cashUsd > 0)
     ) {
-      return syncCharacterAssetsIntoEconomy(existing, state.player.assets, {
+      return syncCharacterAssetsIntoEconomy(sanitizedExisting, state.player.assets, {
         syncCash: true,
       });
     }
-    return {
-      ...existing,
-      realEstate: existing.realEstate || [],
-      garage: existing.garage || [],
-      equipmentCatalog: existing.equipmentCatalog || [],
-    };
+    return sanitizedExisting;
   }
   const fresh = createInitialShowbizEconomyState(state, phone);
   if (!existing) return fresh;
   return {
     ...fresh,
     ...existing,
-    billboard: existing.billboard.length > 0 ? existing.billboard : fresh.billboard,
-    melon: existing.melon.length > 0 ? existing.melon : fresh.melon,
+    billboard: existingBillboard.length > 0 ? existingBillboard : fresh.billboard,
+    melon: existingMelon.length > 0 ? existingMelon : fresh.melon,
     marketAssets:
-      existing.marketAssets.length > 0 ? existing.marketAssets : fresh.marketAssets,
+      existingMarketAssets.length > 0 ? existingMarketAssets : fresh.marketAssets,
+    holdings: existingHoldings,
     transactions:
-      existing.transactions.length > 0 ? existing.transactions : fresh.transactions,
-    ventures: existing.ventures.length > 0 ? existing.ventures : fresh.ventures,
+      existingTransactions.length > 0 ? existingTransactions : fresh.transactions,
+    ventures: existingVentures.length > 0 ? existingVentures : fresh.ventures,
+    personalBalanceUsd: Number.isFinite(existing.personalBalanceUsd)
+      ? existing.personalBalanceUsd
+      : fresh.personalBalanceUsd,
+    companyBalanceUsd: Number.isFinite(existing.companyBalanceUsd)
+      ? existing.companyBalanceUsd
+      : fresh.companyBalanceUsd,
     realEstate:
-      existing.realEstate && existing.realEstate.length > 0
+      Array.isArray(existing.realEstate) && existing.realEstate.length > 0
         ? existing.realEstate
         : fresh.realEstate || [],
     garage:
-      existing.garage && existing.garage.length > 0
+      Array.isArray(existing.garage) && existing.garage.length > 0
         ? existing.garage
         : fresh.garage || [],
     equipmentCatalog:
-      existing.equipmentCatalog && existing.equipmentCatalog.length > 0
+      Array.isArray(existing.equipmentCatalog) && existing.equipmentCatalog.length > 0
         ? existing.equipmentCatalog
         : fresh.equipmentCatalog || [],
   };
@@ -1129,7 +1177,7 @@ export function buyShowbizRealEstate(
   if (balance < price) {
     return {
       ok: false,
-      error: `Số dư ${account === 'personal' ? 'cá nhân' : 'công ty'} không đủ ($${balance.toLocaleString('en-US')} < $${price.toLocaleString('en-US')}).`,
+      error: `Số dư ${account === 'personal' ? 'cá nhân' : 'công ty'} không đủ (${formatUsd(balance)} < ${formatUsd(price)}).`,
     };
   }
   const now = Date.now();
@@ -1152,7 +1200,7 @@ export function buyShowbizRealEstate(
     type: 'business_invest',
     title: `Mua BĐS: ${property.name}`,
     amountUsd: Number(price.toFixed(2)),
-    note: `${property.location}${property.monthlyIncomeUsd ? ` · Thu nhập ~$${property.monthlyIncomeUsd.toLocaleString('en-US')}/tháng` : ''}`,
+    note: `${property.location}${property.monthlyIncomeUsd ? ` · Thu nhập ~${formatUsd(property.monthlyIncomeUsd)}/tháng` : ''}`,
     createdAt: now,
   };
   return {
@@ -1236,7 +1284,7 @@ export function buyShowbizGarageVehicle(
   if (balance < price) {
     return {
       ok: false,
-      error: `Số dư ${account === 'personal' ? 'cá nhân' : 'công ty'} không đủ ($${balance.toLocaleString('en-US')} < $${price.toLocaleString('en-US')}).`,
+      error: `Số dư ${account === 'personal' ? 'cá nhân' : 'công ty'} không đủ (${formatUsd(balance)} < ${formatUsd(price)}).`,
     };
   }
   const now = Date.now();
@@ -1421,35 +1469,69 @@ export function refreshShowbizChartsAndMarket(
   const sentiment = computeStorySentiment(state, phone);
   const storyCandidates = buildStoryChartCandidates(state, phone);
 
+  const region = resolveShowbizRegion(state, phone);
+  const regionMeta = getShowbizRegionMeta(region);
+
   const updateBoard = (
     board: ShowbizMusicChartBoard,
     current: ShowbizMusicChartEntry[],
   ): ShowbizMusicChartEntry[] => {
+    const seed100 = buildRegionMusicChartTop100(board, region);
+    const cutoffDaily =
+      board === 'billboard'
+        ? regionMeta.spotifyGlobal100CutoffDaily * 0.55
+        : regionMeta.spotifyRegional100CutoffDaily;
+
+    // Tự động lọc nghệ sĩ ngoại lai và tái cấu trúc đủ 100 vị trí chuẩn khu vực nếu bảng cũ lệch vùng/thiếu dòng
+    const hasForeign = current.some(
+      (e) =>
+        !e.isStoryArtist &&
+        isForeignCreatorForRegion(`${e.artist} ${e.title}`, region),
+    );
+    const baseEntries =
+      !hasForeign &&
+      current.length >= 100 &&
+      current.some((e) => e.id.includes(`_${region}_`))
+        ? current
+        : seed100;
+
     const byId = new Map<string, ShowbizMusicChartEntry>();
-    for (const entry of current) {
+    for (const entry of baseEntries) {
+      if (
+        !entry.isStoryArtist &&
+        isForeignCreatorForRegion(`${entry.artist} ${entry.title}`, region)
+      ) {
+        continue;
+      }
       byId.set(entry.id, { ...entry });
     }
-    // Merge any newly appearing story artists from the save
+
+    // Chỉ gộp nghệ sĩ/bài hát trong save nếu thực sự đạt ngưỡng stream của bảng & hợp khu vực (chống ưu tiên Main)
     for (const sc of storyCandidates) {
+      if (sc.dailyStreams < cutoffDaily) continue;
+      if (isForeignCreatorForRegion(`${sc.artist} ${sc.title}`, region)) continue;
       const id = `${board}_${sc.key}`;
       const existing = byId.get(id);
       if (existing) {
         existing.artist = sc.artist;
         existing.storyNote = sc.storyNote;
-        existing.trendScore = Math.round((existing.trendScore * 0.55) + (sc.score * 0.45));
+        existing.trendScore = Math.round(existing.trendScore * 0.55 + sc.score * 0.45);
       } else {
         byId.set(id, {
           id,
           board,
-          rank: 15,
-          prevRank: 15,
-          peakRank: 15,
+          rank: 100,
+          prevRank: 100,
+          peakRank: 100,
           weeksOnChart: 1,
           title: sc.title,
           artist: sc.artist,
           isStoryArtist: true,
           ...(sc.contactId ? { contactId: sc.contactId } : {}),
-          streamsLabel: board === 'billboard' ? '19.4M streams' : '278K ULs',
+          streamsLabel:
+            board === 'billboard'
+              ? `${formatCompactCountDot(sc.dailyStreams * 7)} streams`
+              : `${formatCompactCountDot(sc.dailyStreams)}/ngày`,
           trendScore: sc.score,
           storyNote: sc.storyNote,
         });
@@ -1458,31 +1540,28 @@ export function refreshShowbizChartsAndMarket(
 
     const updated = Array.from(byId.values()).map((entry, idx) => {
       const seed = stableHash(`${entry.id}_${now}_${signal.turnCount}_${idx}`);
-      const jitter = ((seed % 11) - 5) * 0.8; // -4..+4
-      const storyBonus = entry.isStoryArtist ? sentiment.showbizBoost * 95 : 0;
-      const nextScore = Math.max(55, Math.min(100, Math.round(entry.trendScore + jitter + storyBonus)));
-      const streamBump = Math.max(0.75, 1 + (nextScore - entry.trendScore) * 0.015);
-      const nextStreams =
-        board === 'billboard'
-          ? `${(Math.max(12, (nextScore - 50) * 0.96 * streamBump)).toFixed(1)}M streams`
-          : `${Math.round(Math.max(180, (nextScore - 48) * 12.2 * streamBump))}K ULs`;
+      const jitter = ((seed % 7) - 3) * 0.6;
+      const storyBonus = entry.isStoryArtist ? sentiment.showbizBoost * 55 : 0;
+      const nextScore = Math.max(
+        32,
+        Math.min(100, Math.round(entry.trendScore + jitter + storyBonus)),
+      );
       return {
         ...entry,
         prevRank: entry.rank,
         trendScore: nextScore,
-        streamsLabel: nextStreams,
       };
     });
 
     updated.sort((a, b) => b.trendScore - a.trendScore);
 
-    return updated.slice(0, 15).map((item, idx) => {
+    return updated.slice(0, 100).map((item, idx) => {
       const rank = idx + 1;
       return {
         ...item,
         rank,
         peakRank: Math.min(item.peakRank || rank, rank),
-        weeksOnChart: item.weeksOnChart + (rank <= 10 && idx % 3 === 0 ? 1 : 0),
+        weeksOnChart: item.weeksOnChart + (rank <= 20 && idx % 4 === 0 ? 1 : 0),
       };
     });
   };
@@ -1581,21 +1660,30 @@ export function addTrackToShowbizChart(
   const entry: ShowbizMusicChartEntry = {
     id: `${input.board}_custom_${now}`,
     board: input.board,
-    rank: 1,
-    prevRank: 16,
-    peakRank: 1,
+    rank: 100,
+    prevRank: 100,
+    peakRank: 100,
     weeksOnChart: 1,
     title,
     artist,
     isStoryArtist: true,
-    streamsLabel: input.board === 'billboard' ? '34.6M streams' : '468K ULs',
-    trendScore: 91,
-    storyNote: input.storyNote?.trim() || 'Vừa phát hành & đẩy sóng trên BXH',
+    streamsLabel: input.board === 'billboard' ? '6,4M streams' : '180K/ngày',
+    trendScore: 48,
+    storyNote: input.storyNote?.trim() || 'Vừa đăng ký tranh hạng trên BXH 1–100',
   };
 
-  const merged = [entry, ...list.filter((e) => !(e.title.toLowerCase() === title.toLowerCase() && e.artist.toLowerCase() === artist.toLowerCase()))];
+  const merged = [
+    entry,
+    ...list.filter(
+      (e) =>
+        !(
+          e.title.toLowerCase() === title.toLowerCase() &&
+          e.artist.toLowerCase() === artist.toLowerCase()
+        ),
+    ),
+  ];
   merged.sort((a, b) => b.trendScore - a.trendScore);
-  const ranked = merged.slice(0, 15).map((item, idx) => ({
+  const ranked = merged.slice(0, 100).map((item, idx) => ({
     ...item,
     rank: idx + 1,
     peakRank: Math.min(item.peakRank || idx + 1, idx + 1),

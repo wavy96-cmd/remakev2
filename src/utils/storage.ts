@@ -2,6 +2,7 @@ import type {
   AiTaskModelSlots,
   ArkState,
   CharacterPortrait,
+  CharacterStartingStats,
   CharacterStateSnapshot,
   ComfyUiNodeMapping,
   ComfyUiWorkflowPreset,
@@ -25,8 +26,12 @@ import type {
   ShowbizBusinessCategory,
   ShowbizBusinessVenture,
   ShowbizCreatorStats,
+  ShowbizDistributionPlatform,
+  ShowbizDistributionRecord,
   ShowbizEconomyState,
+  ShowbizFameTierId,
   ShowbizFanCommentTone,
+  ShowbizLyricBarPresetId,
   ShowbizMarketAsset,
   ShowbizMarketAssetKind,
   ShowbizMusicChartBoard,
@@ -44,11 +49,18 @@ import type {
   ShowbizPhonePost,
   ShowbizPhoneState,
   ShowbizPortfolioHolding,
+  ShowbizRegionId,
+  ShowbizReleaseTrackItem,
+  ShowbizSpotifyChartEntry,
+  ShowbizSpotifyChartId,
+  ShowbizSpotifyPlaylist,
+  ShowbizSpotifyPlaylistTrack,
   ShowbizTrendingCategory,
   ShowbizTrendingItem,
   ShowbizWallpaperConfig,
   ShowbizWallpaperThemeId,
   ShowbizYoutubeChannelEntry,
+  ShowbizYoutubeCreatorType,
   StoryClockState,
   StoryImageConfig,
   TawaPreset,
@@ -5212,7 +5224,7 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
         };
       })
       .filter((x): x is ShowbizMusicChartEntry => Boolean(x))
-      .slice(0, 30);
+      .slice(0, 100);
   };
 
   let economy: ShowbizEconomyState | undefined;
@@ -5713,6 +5725,87 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 .filter((x): x is ShowbizMusicComment => Boolean(x))
                 .slice(0, 80)
             : [];
+          const VALID_BAR_PRESETS = new Set<string>([
+            'intro_4',
+            'verse1_4',
+            'pre_chorus_4',
+            'hook_4',
+            'bridge_4',
+            'outro_4',
+          ]);
+          const VALID_DIST_PLATFORMS = new Set<string>([
+            'youtube',
+            'spotify',
+            'billboard',
+            'insta',
+          ]);
+          const tracks: ShowbizReleaseTrackItem[] | undefined = Array.isArray(r.tracks)
+            ? r.tracks
+                .map((tr, trIdx): ShowbizReleaseTrackItem | null => {
+                  if (!tr || typeof tr !== 'object') return null;
+                  const tObj = tr as Record<string, unknown>;
+                  const trTitle =
+                    typeof tObj.title === 'string'
+                      ? tObj.title.trim().slice(0, 100)
+                      : '';
+                  if (!trTitle) return null;
+                  const trPreset =
+                    typeof tObj.lyricBarPresetId === 'string' &&
+                    VALID_BAR_PRESETS.has(tObj.lyricBarPresetId)
+                      ? (tObj.lyricBarPresetId as ShowbizLyricBarPresetId)
+                      : undefined;
+                  return {
+                    id:
+                      typeof tObj.id === 'string' && tObj.id.trim()
+                        ? tObj.id.trim()
+                        : `sb_tr_${idx}_${trIdx + 1}`,
+                    trackNumber:
+                      typeof tObj.trackNumber === 'number' &&
+                      Number.isFinite(tObj.trackNumber) &&
+                      tObj.trackNumber >= 1
+                        ? Math.round(tObj.trackNumber)
+                        : trIdx + 1,
+                    title: trTitle,
+                    ...(typeof tObj.featuredArtist === 'string' &&
+                    tObj.featuredArtist.trim()
+                      ? { featuredArtist: tObj.featuredArtist.trim().slice(0, 80) }
+                      : {}),
+                    ...(typeof tObj.genre === 'string' && tObj.genre.trim()
+                      ? { genre: tObj.genre.trim().slice(0, 48) }
+                      : {}),
+                    ...(typeof tObj.description === 'string' &&
+                    tObj.description.trim()
+                      ? { description: tObj.description.trim().slice(0, 600) }
+                      : {}),
+                    ...(typeof tObj.lyrics === 'string' && tObj.lyrics.trim()
+                      ? { lyrics: tObj.lyrics.trim().slice(0, 6000) }
+                      : {}),
+                    ...(trPreset ? { lyricBarPresetId: trPreset } : {}),
+                    ...(typeof tObj.lyricBarFocusText === 'string' &&
+                    tObj.lyricBarFocusText.trim()
+                      ? { lyricBarFocusText: tObj.lyricBarFocusText.trim().slice(0, 600) }
+                      : {}),
+                  };
+                })
+                .filter((x): x is ShowbizReleaseTrackItem => Boolean(x))
+                .slice(0, 30)
+            : undefined;
+          const lyricBarPresetId: ShowbizLyricBarPresetId | undefined =
+            typeof r.lyricBarPresetId === 'string' &&
+            VALID_BAR_PRESETS.has(r.lyricBarPresetId)
+              ? (r.lyricBarPresetId as ShowbizLyricBarPresetId)
+              : undefined;
+          const distributedPlatforms: ShowbizDistributionPlatform[] | undefined =
+            Array.isArray(r.distributedPlatforms)
+              ? Array.from(
+                  new Set(
+                    r.distributedPlatforms.filter(
+                      (p): p is ShowbizDistributionPlatform =>
+                        typeof p === 'string' && VALID_DIST_PLATFORMS.has(p),
+                    ),
+                  ),
+                )
+              : undefined;
           return {
             id:
               typeof r.id === 'string' && r.id.trim()
@@ -5736,6 +5829,38 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
               typeof r.description === 'string'
                 ? r.description.trim().slice(0, 800)
                 : '',
+            ...(tracks && tracks.length > 0 ? { tracks } : {}),
+            ...(typeof r.lyrics === 'string' && r.lyrics.trim()
+              ? { lyrics: r.lyrics.trim().slice(0, 8000) }
+              : {}),
+            ...(lyricBarPresetId ? { lyricBarPresetId } : {}),
+            ...(typeof r.lyricBarFocusText === 'string' &&
+            r.lyricBarFocusText.trim()
+              ? { lyricBarFocusText: r.lyricBarFocusText.trim().slice(0, 600) }
+              : {}),
+            ...(typeof r.distributorName === 'string' && r.distributorName.trim()
+              ? { distributorName: r.distributorName.trim().slice(0, 64) }
+              : {}),
+            ...(distributedPlatforms && distributedPlatforms.length > 0
+              ? { distributedPlatforms }
+              : {}),
+            ...(typeof r.spotifyStreams === 'number' &&
+            Number.isFinite(r.spotifyStreams)
+              ? { spotifyStreams: Math.max(0, Math.round(r.spotifyStreams)) }
+              : {}),
+            ...(typeof r.spotifyDailyStreams === 'number' &&
+            Number.isFinite(r.spotifyDailyStreams)
+              ? {
+                  spotifyDailyStreams: Math.max(
+                    0,
+                    Math.round(r.spotifyDailyStreams),
+                  ),
+                }
+              : {}),
+            ...(typeof r.royaltyEarnedUsd === 'number' &&
+            Number.isFinite(r.royaltyEarnedUsd)
+              ? { royaltyEarnedUsd: Math.max(0, Number(r.royaltyEarnedUsd.toFixed(2))) }
+              : {}),
             ...(typeof r.coverAvatarData === 'string' &&
             r.coverAvatarData.trim()
               ? { coverAvatarData: r.coverAvatarData.trim() }
@@ -5890,6 +6015,45 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
         .slice(0, 30)
     : undefined;
 
+  const VALID_REGIONS = new Set<string>([
+    'us_west_global',
+    'us_east_global',
+    'global_international',
+    'kpop_korea',
+    'vpop_vietnam',
+    'uk_europe',
+    'jpop_japan',
+  ]);
+  const VALID_YT_CREATOR_TYPES = new Set<string>([
+    'artist',
+    'label',
+    'streamer',
+    'vlogger',
+    'entertainment',
+    'podcast',
+    'npc',
+  ]);
+  const VALID_FAME_TIERS = new Set<string>([
+    'auto',
+    'unknown',
+    'rookie',
+    'rising',
+    'established',
+    'star',
+    'superstar',
+  ]);
+  const VALID_DIST_PLATFORMS_TOP = new Set<string>([
+    'youtube',
+    'spotify',
+    'billboard',
+    'insta',
+  ]);
+
+  const activeRegion: ShowbizRegionId | undefined =
+    typeof rec.activeRegion === 'string' && VALID_REGIONS.has(rec.activeRegion)
+      ? (rec.activeRegion as ShowbizRegionId)
+      : undefined;
+
   let creatorStats: ShowbizCreatorStats | undefined;
   if (rec.creatorStats && typeof rec.creatorStats === 'object') {
     const cs = rec.creatorStats as Record<string, unknown>;
@@ -5903,6 +6067,10 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
       Number.isFinite(cs.youtubeSubscribers)
         ? Math.max(0, Math.round(cs.youtubeSubscribers))
         : 0;
+    const csRegion =
+      typeof cs.activeRegion === 'string' && VALID_REGIONS.has(cs.activeRegion)
+        ? (cs.activeRegion as ShowbizRegionId)
+        : undefined;
     creatorStats = {
       instaFollowers,
       ...(typeof cs.instaDelta === 'number' &&
@@ -5916,9 +6084,37 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
       cs.youtubeDelta !== 0
         ? { youtubeDelta: Math.round(cs.youtubeDelta) }
         : {}),
+      ...(typeof cs.spotifyMonthlyListeners === 'number' &&
+      Number.isFinite(cs.spotifyMonthlyListeners) &&
+      cs.spotifyMonthlyListeners >= 0
+        ? { spotifyMonthlyListeners: Math.round(cs.spotifyMonthlyListeners) }
+        : {}),
+      ...(typeof cs.spotifyTotalStreams === 'number' &&
+      Number.isFinite(cs.spotifyTotalStreams) &&
+      cs.spotifyTotalStreams >= 0
+        ? { spotifyTotalStreams: Math.round(cs.spotifyTotalStreams) }
+        : {}),
       ...(typeof cs.fameTierLabel === 'string' && cs.fameTierLabel.trim()
         ? { fameTierLabel: cs.fameTierLabel.trim().slice(0, 48) }
         : {}),
+      ...(cs.mainYoutubeRankInTop100 === null
+        ? { mainYoutubeRankInTop100: null }
+        : typeof cs.mainYoutubeRankInTop100 === 'number' &&
+            Number.isFinite(cs.mainYoutubeRankInTop100) &&
+            cs.mainYoutubeRankInTop100 >= 1
+          ? {
+              mainYoutubeRankInTop100: Math.min(
+                100,
+                Math.round(cs.mainYoutubeRankInTop100),
+              ),
+            }
+          : {}),
+      ...(typeof cs.youtubeTop100CutoffSubs === 'number' &&
+      Number.isFinite(cs.youtubeTop100CutoffSubs) &&
+      cs.youtubeTop100CutoffSubs > 0
+        ? { youtubeTop100CutoffSubs: Math.round(cs.youtubeTop100CutoffSubs) }
+        : {}),
+      ...(csRegion ? { activeRegion: csRegion } : {}),
       ...(typeof cs.lastSyncedAt === 'number' &&
       Number.isFinite(cs.lastSyncedAt)
         ? { lastSyncedAt: cs.lastSyncedAt }
@@ -5935,6 +6131,15 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             const name =
               typeof ch.name === 'string' ? ch.name.trim().slice(0, 64) : '';
             if (!name) return null;
+            const chCreatorType =
+              typeof ch.creatorType === 'string' &&
+              VALID_YT_CREATOR_TYPES.has(ch.creatorType)
+                ? (ch.creatorType as ShowbizYoutubeCreatorType)
+                : undefined;
+            const chRegion =
+              typeof ch.region === 'string' && VALID_REGIONS.has(ch.region)
+                ? (ch.region as ShowbizRegionId)
+                : undefined;
             return {
               id:
                 typeof ch.id === 'string' && ch.id.trim()
@@ -5942,11 +6147,11 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                   : `sb_yt_ch_${idx}`,
               rank:
                 typeof ch.rank === 'number' && Number.isFinite(ch.rank)
-                  ? Math.max(1, Math.min(20, Math.round(ch.rank)))
+                  ? Math.max(1, Math.min(100, Math.round(ch.rank)))
                   : idx + 1,
               ...(typeof ch.prevRank === 'number' &&
               Number.isFinite(ch.prevRank)
-                ? { prevRank: Math.max(1, Math.min(25, Math.round(ch.prevRank))) }
+                ? { prevRank: Math.max(1, Math.min(120, Math.round(ch.prevRank))) }
                 : {}),
               name,
               handle:
@@ -5957,6 +6162,8 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
                 typeof ch.category === 'string' && ch.category.trim()
                   ? ch.category.trim().slice(0, 36)
                   : 'Âm nhạc & Giải trí',
+              ...(chCreatorType ? { creatorType: chCreatorType } : {}),
+              ...(chRegion ? { region: chRegion } : {}),
               subscribers:
                 typeof ch.subscribers === 'number' &&
                 Number.isFinite(ch.subscribers)
@@ -5984,8 +6191,317 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
             };
           })
           .filter((x): x is ShowbizYoutubeChannelEntry => Boolean(x))
-          .slice(0, 20)
+          .slice(0, 100)
       : undefined;
+
+  const normalizeSpotifyBoard = (
+    rawBoard: unknown,
+    board: ShowbizSpotifyChartId,
+    limit: number,
+  ): ShowbizSpotifyChartEntry[] => {
+    if (!Array.isArray(rawBoard)) return [];
+    return rawBoard
+      .map((item, idx): ShowbizSpotifyChartEntry | null => {
+        if (!item || typeof item !== 'object') return null;
+        const e = item as Record<string, unknown>;
+        const title =
+          typeof e.title === 'string' ? e.title.trim().slice(0, 100) : '';
+        const artist =
+          typeof e.artist === 'string' ? e.artist.trim().slice(0, 72) : '';
+        if (!title || !artist) return null;
+        const rank =
+          typeof e.rank === 'number' && Number.isFinite(e.rank)
+            ? Math.max(1, Math.min(limit, Math.round(e.rank)))
+            : idx + 1;
+        const prevRank =
+          typeof e.prevRank === 'number' && Number.isFinite(e.prevRank)
+            ? Math.max(1, Math.min(limit + 20, Math.round(e.prevRank)))
+            : rank;
+        const peakRank =
+          typeof e.peakRank === 'number' && Number.isFinite(e.peakRank)
+            ? Math.max(1, Math.min(rank, Math.round(e.peakRank)))
+            : Math.min(rank, prevRank);
+        const eRegion =
+          typeof e.region === 'string' && VALID_REGIONS.has(e.region)
+            ? (e.region as ShowbizRegionId)
+            : undefined;
+        return {
+          id:
+            typeof e.id === 'string' && e.id.trim()
+              ? e.id.trim()
+              : `sp_${board}_${idx + 1}`,
+          board,
+          rank,
+          prevRank,
+          peakRank,
+          daysOnChart:
+            typeof e.daysOnChart === 'number' && Number.isFinite(e.daysOnChart)
+              ? Math.max(1, Math.round(e.daysOnChart))
+              : 1,
+          title,
+          artist,
+          dailyStreams:
+            typeof e.dailyStreams === 'number' &&
+            Number.isFinite(e.dailyStreams)
+              ? Math.max(0, Math.round(e.dailyStreams))
+              : 0,
+          totalStreams:
+            typeof e.totalStreams === 'number' &&
+            Number.isFinite(e.totalStreams)
+              ? Math.max(0, Math.round(e.totalStreams))
+              : 0,
+          ...(typeof e.monthlyListeners === 'number' &&
+          Number.isFinite(e.monthlyListeners) &&
+          e.monthlyListeners >= 0
+            ? { monthlyListeners: Math.round(e.monthlyListeners) }
+            : {}),
+          ...(typeof e.genre === 'string' && e.genre.trim()
+            ? { genre: e.genre.trim().slice(0, 48) }
+            : {}),
+          ...(eRegion ? { region: eRegion } : {}),
+          ...(e.isStoryArtist ? { isStoryArtist: true } : {}),
+          ...(e.isMcTrack ? { isMcTrack: true } : {}),
+          ...(typeof e.releaseId === 'string' && e.releaseId.trim()
+            ? { releaseId: e.releaseId.trim() }
+            : {}),
+          ...(typeof e.storyNote === 'string' && e.storyNote.trim()
+            ? { storyNote: e.storyNote.trim().slice(0, 140) }
+            : {}),
+        };
+      })
+      .filter((x): x is ShowbizSpotifyChartEntry => Boolean(x))
+      .slice(0, limit);
+  };
+
+  let spotifyCharts:
+    | Record<ShowbizSpotifyChartId, ShowbizSpotifyChartEntry[]>
+    | undefined;
+  if (rec.spotifyCharts && typeof rec.spotifyCharts === 'object') {
+    const sc = rec.spotifyCharts as Record<string, unknown>;
+    const global_100 = normalizeSpotifyBoard(sc.global_100, 'global_100', 100);
+    const regional_100 = normalizeSpotifyBoard(
+      sc.regional_100,
+      'regional_100',
+      100,
+    );
+    const viral_50 = normalizeSpotifyBoard(sc.viral_50, 'viral_50', 50);
+    const genre_100 = normalizeSpotifyBoard(sc.genre_100, 'genre_100', 100);
+    if (
+      global_100.length > 0 ||
+      regional_100.length > 0 ||
+      viral_50.length > 0 ||
+      genre_100.length > 0
+    ) {
+      spotifyCharts = {
+        global_100,
+        regional_100,
+        viral_50,
+        genre_100,
+      };
+    }
+  }
+
+  const VALID_PLAYLIST_SOURCES = new Set<string>([
+    'catalog',
+    'global_100',
+    'viral_50',
+    'regional_100',
+  ]);
+  const spotifyPlaylists: ShowbizSpotifyPlaylist[] | undefined = Array.isArray(
+    rec.spotifyPlaylists,
+  )
+    ? rec.spotifyPlaylists
+        .map((pl, idx): ShowbizSpotifyPlaylist | null => {
+          if (!pl || typeof pl !== 'object') return null;
+          const pObj = pl as Record<string, unknown>;
+          const name =
+            typeof pObj.name === 'string' ? pObj.name.trim().slice(0, 80) : '';
+          if (!name) return null;
+          const tracks: ShowbizSpotifyPlaylistTrack[] = Array.isArray(
+            pObj.tracks,
+          )
+            ? pObj.tracks
+                .map((tr, trIdx): ShowbizSpotifyPlaylistTrack | null => {
+                  if (!tr || typeof tr !== 'object') return null;
+                  const tObj = tr as Record<string, unknown>;
+                  const title =
+                    typeof tObj.title === 'string'
+                      ? tObj.title.trim().slice(0, 100)
+                      : '';
+                  const artist =
+                    typeof tObj.artist === 'string'
+                      ? tObj.artist.trim().slice(0, 72)
+                      : '';
+                  if (!title || !artist) return null;
+                  const source: ShowbizSpotifyPlaylistTrack['source'] =
+                    typeof tObj.source === 'string' &&
+                    VALID_PLAYLIST_SOURCES.has(tObj.source)
+                      ? (tObj.source as ShowbizSpotifyPlaylistTrack['source'])
+                      : 'catalog';
+                  return {
+                    id:
+                      typeof tObj.id === 'string' && tObj.id.trim()
+                        ? tObj.id.trim()
+                        : `sp_pl_tr_${idx}_${trIdx}`,
+                    title,
+                    artist,
+                    ...(typeof tObj.genre === 'string' && tObj.genre.trim()
+                      ? { genre: tObj.genre.trim().slice(0, 48) }
+                      : {}),
+                    source,
+                    ...(typeof tObj.sourceRank === 'number' &&
+                    Number.isFinite(tObj.sourceRank) &&
+                    tObj.sourceRank >= 1
+                      ? { sourceRank: Math.round(tObj.sourceRank) }
+                      : {}),
+                    ...(typeof tObj.dailyStreams === 'number' &&
+                    Number.isFinite(tObj.dailyStreams) &&
+                    tObj.dailyStreams >= 0
+                      ? { dailyStreams: Math.round(tObj.dailyStreams) }
+                      : {}),
+                    ...(typeof tObj.releaseId === 'string' &&
+                    tObj.releaseId.trim()
+                      ? { releaseId: tObj.releaseId.trim() }
+                      : {}),
+                    ...(typeof tObj.coverAvatarData === 'string' &&
+                    tObj.coverAvatarData.trim()
+                      ? { coverAvatarData: tObj.coverAvatarData.trim() }
+                      : {}),
+                    addedAt:
+                      typeof tObj.addedAt === 'number' &&
+                      Number.isFinite(tObj.addedAt)
+                        ? tObj.addedAt
+                        : now,
+                  };
+                })
+                .filter((x): x is ShowbizSpotifyPlaylistTrack => Boolean(x))
+                .slice(0, 150)
+            : [];
+          return {
+            id:
+              typeof pObj.id === 'string' && pObj.id.trim()
+                ? pObj.id.trim()
+                : `sp_pl_${idx}_${now}`,
+            name,
+            ...(typeof pObj.description === 'string' && pObj.description.trim()
+              ? { description: pObj.description.trim().slice(0, 240) }
+              : {}),
+            tracks,
+            createdAt:
+              typeof pObj.createdAt === 'number' &&
+              Number.isFinite(pObj.createdAt)
+                ? pObj.createdAt
+                : now,
+            updatedAt:
+              typeof pObj.updatedAt === 'number' &&
+              Number.isFinite(pObj.updatedAt)
+                ? pObj.updatedAt
+                : now,
+          };
+        })
+        .filter((x): x is ShowbizSpotifyPlaylist => Boolean(x))
+        .slice(0, 30)
+    : undefined;
+
+  const distributionHistory: ShowbizDistributionRecord[] | undefined =
+    Array.isArray(rec.distributionHistory)
+      ? rec.distributionHistory
+          .map((item, idx): ShowbizDistributionRecord | null => {
+            if (!item || typeof item !== 'object') return null;
+            const d = item as Record<string, unknown>;
+            const title =
+              typeof d.title === 'string' ? d.title.trim().slice(0, 100) : '';
+            if (!title) return null;
+            const platforms = Array.isArray(d.platforms)
+              ? Array.from(
+                  new Set(
+                    d.platforms.filter(
+                      (p): p is ShowbizDistributionPlatform =>
+                        typeof p === 'string' && VALID_DIST_PLATFORMS_TOP.has(p),
+                    ),
+                  ),
+                )
+              : [];
+            const dRegion: ShowbizRegionId =
+              typeof d.region === 'string' && VALID_REGIONS.has(d.region)
+                ? (d.region as ShowbizRegionId)
+                : activeRegion || 'us_west_global';
+            return {
+              id:
+                typeof d.id === 'string' && d.id.trim()
+                  ? d.id.trim()
+                  : `sb_dist_${idx}_${now}`,
+              releaseId:
+                typeof d.releaseId === 'string' && d.releaseId.trim()
+                  ? d.releaseId.trim()
+                  : `sb_rel_${idx}`,
+              title,
+              artistName:
+                typeof d.artistName === 'string' && d.artistName.trim()
+                  ? d.artistName.trim().slice(0, 64)
+                  : 'Nghệ sĩ',
+              distributorName:
+                typeof d.distributorName === 'string' &&
+                d.distributorName.trim()
+                  ? d.distributorName.trim().slice(0, 64)
+                  : 'Independent',
+              platforms: platforms.length > 0 ? platforms : ['youtube', 'spotify'],
+              publishedAt:
+                typeof d.publishedAt === 'number' &&
+                Number.isFinite(d.publishedAt)
+                  ? d.publishedAt
+                  : now,
+              status: d.status === 'scheduled' ? 'scheduled' : 'live',
+              estimatedRoyaltyUsd:
+                typeof d.estimatedRoyaltyUsd === 'number' &&
+                Number.isFinite(d.estimatedRoyaltyUsd)
+                  ? Math.max(0, Number(d.estimatedRoyaltyUsd.toFixed(2)))
+                  : 0,
+              region: dRegion,
+              ...(typeof d.coverAvatarData === 'string' &&
+              d.coverAvatarData.trim()
+                ? { coverAvatarData: d.coverAvatarData.trim() }
+                : {}),
+              ...(typeof d.trackCount === 'number' &&
+              Number.isFinite(d.trackCount) &&
+              d.trackCount >= 1
+                ? { trackCount: Math.round(d.trackCount) }
+                : {}),
+            };
+          })
+          .filter((x): x is ShowbizDistributionRecord => Boolean(x))
+          .slice(0, 60)
+      : undefined;
+
+  let manualStatsOverride: CharacterStartingStats | undefined;
+  if (rec.manualStatsOverride && typeof rec.manualStatsOverride === 'object') {
+    const ms = rec.manualStatsOverride as Record<string, unknown>;
+    const fameTier: ShowbizFameTierId | undefined =
+      typeof ms.fameTier === 'string' && VALID_FAME_TIERS.has(ms.fameTier)
+        ? (ms.fameTier as ShowbizFameTierId)
+        : undefined;
+    const cleanedOverride: CharacterStartingStats = {
+      ...(fameTier ? { fameTier } : {}),
+      ...(typeof ms.instaFollowers === 'number' &&
+      Number.isFinite(ms.instaFollowers) &&
+      ms.instaFollowers >= 0
+        ? { instaFollowers: Math.round(ms.instaFollowers) }
+        : {}),
+      ...(typeof ms.youtubeSubscribers === 'number' &&
+      Number.isFinite(ms.youtubeSubscribers) &&
+      ms.youtubeSubscribers >= 0
+        ? { youtubeSubscribers: Math.round(ms.youtubeSubscribers) }
+        : {}),
+      ...(typeof ms.spotifyMonthlyListeners === 'number' &&
+      Number.isFinite(ms.spotifyMonthlyListeners) &&
+      ms.spotifyMonthlyListeners >= 0
+        ? { spotifyMonthlyListeners: Math.round(ms.spotifyMonthlyListeners) }
+        : {}),
+    };
+    if (Object.keys(cleanedOverride).length > 0) {
+      manualStatsOverride = cleanedOverride;
+    }
+  }
 
   return {
     contacts,
@@ -6008,6 +6524,7 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
     hideDrama: Boolean(rec.hideDrama),
     ...(rawCustomDisplayName ? { customDisplayName: rawCustomDisplayName } : {}),
     ...(customHandle ? { customHandle } : {}),
+    ...(activeRegion ? { activeRegion } : {}),
     ...(wallpaper ? { wallpaper } : {}),
     ...(economy ? { economy } : {}),
     ...(trendingVideos ? { trendingVideos } : {}),
@@ -6028,6 +6545,24 @@ export function normalizeShowbizPhoneState(raw: unknown): ShowbizPhoneState {
     ...(typeof rec.lastYoutubeBoardUpdatedAt === 'number' &&
     Number.isFinite(rec.lastYoutubeBoardUpdatedAt)
       ? { lastYoutubeBoardUpdatedAt: rec.lastYoutubeBoardUpdatedAt }
+      : {}),
+    ...(spotifyCharts ? { spotifyCharts } : {}),
+    ...(typeof rec.lastSpotifyUpdatedAt === 'number' &&
+    Number.isFinite(rec.lastSpotifyUpdatedAt)
+      ? { lastSpotifyUpdatedAt: rec.lastSpotifyUpdatedAt }
+      : {}),
+    ...(spotifyPlaylists ? { spotifyPlaylists } : {}),
+    ...(distributionHistory && distributionHistory.length > 0
+      ? { distributionHistory }
+      : {}),
+    ...(manualStatsOverride ? { manualStatsOverride } : {}),
+    ...(typeof rec.lastMaintenanceRepairAt === 'number' &&
+    Number.isFinite(rec.lastMaintenanceRepairAt)
+      ? { lastMaintenanceRepairAt: rec.lastMaintenanceRepairAt }
+      : {}),
+    ...(typeof rec.lastMaintenanceSummary === 'string' &&
+    rec.lastMaintenanceSummary.trim()
+      ? { lastMaintenanceSummary: rec.lastMaintenanceSummary.trim().slice(0, 220) }
       : {}),
     ...(typeof rec.oneTapSyncCompletedAt === 'number' &&
     Number.isFinite(rec.oneTapSyncCompletedAt)
